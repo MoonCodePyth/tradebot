@@ -1,0 +1,56 @@
+# ============================================================
+#  TRADEBOT — configuration
+#  Tout se règle ici. Aucune clé secrète dans ce fichier (→ .env)
+# ============================================================
+
+# Plateforme agréée MiCA, donc légale en France (Binance ne l'est plus depuis le 1er juillet 2026).
+# OKX : frais bas, historique complet, mode démo gratuit. Alternative : kraken (mais historique limité à 720 bougies).
+exchange: myokx              # = OKX Europe (my.okx.com). Mets "okx" si ton compte est sur okx.com
+exchange_options: {}       # options ccxt avancées si besoin (ex. hostname)
+# Paires tradées, toutes dans la même devise (EUR : l'USDT n'est pas conforme MiCA).
+# Le capital est réparti à parts égales entre elles. Si une paire n'existe pas,
+# `download` affiche la liste des paires disponibles.
+symbols:
+  - BTC/EUR
+  - ETH/EUR
+  - SOL/EUR
+  - XRP/EUR
+timeframe: 4h              # 1m 5m 15m 30m 1h 4h 1d — en 1h, les frais mangeaient tout
+
+# paper   = simulation locale avec les VRAIS prix (aucune clé requise)
+# testnet = ordres réels en mode démo de l'exchange (argent fictif, clés démo)
+# live    = argent réel. À n'activer qu'après des semaines de paper/testnet.
+mode: paper
+
+strategy:
+  fast_ema: 8
+  slow_ema: 50
+  rsi_period: 14
+  rsi_max: 80              # pas d'achat si RSI au-dessus (marché suracheté)
+  trend_ema: 200           # n'acheter que si prix > EMA 200 (0 = désactivé)
+
+risk:
+  position_fraction: 0.95  # part du cash engagée par trade
+  stop_loss: 0.06          # -6 % → on coupe (3 % sautait trop souvent sur le bruit)
+  take_profit: 0.15        # +15 % → on encaisse
+  max_quote_per_trade: 100 # plafond en EUR par trade (testnet/live)
+  max_total_loss_quote: 100 # kill switch : le bot s'arrête s'il a perdu ça au total
+
+backtest:
+  initial_cash: 1000
+  fee: 0.001               # 0,1 % par ordre (ordre de grandeur OKX/Kraken, vérifie ta grille)
+  slippage: 0.0005         # 0,05 % d'écart entre prix voulu et prix obtenu
+  since: "2023-11-21"
+  test_ratio: 0.3          # les 30 % les plus récents ne servent JAMAIS à optimiser
+
+optimize:
+  fast_ema: [5, 8, 12, 20]
+  slow_ema: [20, 26, 50, 100]
+  rsi_max: [65, 70, 80]
+  trend_ema: [0, 100, 200]
+  min_trades: 5
+
+live:
+  poll_seconds: 60         # vérification stop-loss / take-profit
+  history_bars: 300
+  paper_initial_cash: 1000

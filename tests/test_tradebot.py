@@ -1,0 +1,193 @@
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from tradebot.backtest import run_backtest, run_portfolio, split_portfolio, split_train_test
+from tradebot.broker import PaperBroker
+from tradebot.indicators import ema, rsi
+from tradebot.live import Bot
+from tradebot.strategy import generate_signals
+
+CFG = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+TF = CFG["timeframe"]
+
+
+def synthetic(n=3000, seed=0, drift=0.0002, vol=0.01, start="2023-01-01", freq="4h", base=20_000):
+    rng = np.random.default_rng(seed)
+    close = base * np.exp(np.cumsum(rng.normal(drift, vol, n)))
+    open_ = np.r_[close[0], close[:-1]]
+    spread = np.abs(rng.normal(0, vol / 2, n)) * close
+    idx = pd.date_range(start, periods=n, freq=freq, tz="UTC", name="time")
+    return pd.DataFrame({"open": open_, "high": np.maximum(open_, close) + spread,
+                         "low": np.minimum(open_, close) - spread, "close": close,
+                         "volume": 1.0}, index=idx)
+
+
+def portfolio_data():
+    return {"BTC/EUR": synthetic(seed=1, vol=0.02),
+            "ETH/EUR": synthetic(seed=2, vol=0.025, base=2000),
+            "SOL/EUR": synthetic(n=2000, seed=3, vol=0.03, base=100, start="2023-06-17")}
+
+
+# ---------- indicateurs ----------
+def test_rsi_bounds_and_extremes():
+    assert rsi(pd.Series(np.arange(1, 100, dtype=float))).dropna().eq(100).all()
+    assert rsi(synthetic()["close"]).dropna().between(0, 100).all()
+
+
+def test_ema_constant():
+    assert ema(pd.Series([5.0] * 50), 10).eq(5).all()
+
+
+# ---------- pas de regard dans le futur ----------
+def test_signals_do_not_use_future():
+    df = synthetic()
+    full = generate_signals(df, CFG["strategy"])
+    cut = generate_signals(df.iloc[:2000], CFG["strategy"])
+    pd.testing.assert_series_equal(full["entry"].iloc[:2000], cut["entry"])
+    pd.testing.assert_series_equal(full["exit"].iloc[:2000], cut["exit"])
+
+
+def test_trades_executed_after_signal():
+    res = run_backtest(synthetic(vol=0.02), CFG["strategy"], CFG["risk"], CFG["backtest"], TF)
+    entries = res.signals.index[res.signals["entry"]]
+    assert res.trades
+    for t in res.trades:
+        assert t.entry_time > entries[entries < t.entry_time].max()
+
+
+# ---------- réalisme ----------
+def test_fees_reduce_performance():
+    df = synthetic(vol=0.02)
+    no_fee = {**CFG["backtest"], "fee": 0, "slippage": 0}
+    a = run_backtest(df, CFG["strategy"], CFG["risk"], no_fee, TF).metrics["capital_final"]
+    b = run_backtest(df, CFG["strategy"], CFG["risk"], CFG["backtest"], TF).metrics["capital_final"]
+    assert b < a
+
+
+def test_flat_market_no_trades():
+    res = run_backtest(synthetic(vol=0.0, drift=0.0), CFG["strategy"], CFG["risk"], CFG["backtest"], TF)
+    assert res.metrics["nb_trades"] == 0
+    assert res.metrics["capital_final"] == CFG["backtest"]["initial_cash"]
+
+
+def test_split_is_chronological():
+    df = synthetic()
+    train, test = split_train_test(df, 0.3, 30)
+    assert train.index[-1] < test.index[30]
+
+
+# ---------- portefeuille ----------
+def test_portfolio_equals_sum_of_pockets():
+    data = portfolio_data()
+    res = run_portfolio(data, CFG["strategy"], CFG["risk"], CFG["backtest"], TF)
+    pocket = CFG["backtest"]["initial_cash"] / 3
+    expected = sum(r.metrics["capital_final"] for r in res.per_symbol.values())
+    assert res.metrics["capital_final"] == pytest.approx(expected, abs=0.05)
+    assert res.equity.iloc[0] == pytest.approx(3 * pocket)
+    assert res.metrics["nb_trades"] == sum(len(r.trades) for r in res.per_symbol.values())
+    assert {t.symbol for r in res.per_symbol.values() for t in r.trades} <= set(data)
+
+
+def test_late_listed_pair_keeps_cash():
+    data = portfolio_data()
+    res = run_portfolio(data, CFG["strategy"], CFG["risk"], CFG["backtest"], TF)
+    before_sol = res.equity.index < data["SOL/EUR"].index[0]
+    btc_eth = (res.per_symbol["BTC/EUR"].equity + res.per_symbol["ETH/EUR"].equity).reindex(res.equity.index)
+    pocket = CFG["backtest"]["initial_cash"] / 3
+    np.testing.assert_allclose(res.equity[before_sol], btc_eth[before_sol] + pocket)
+
+
+def test_portfolio_split_same_cut_date():
+    train, test, cut = split_portfolio(portfolio_data(), 0.3, 10)
+    for s in train:
+        assert train[s].empty or train[s].index[-1] < cut
+        assert test[s].index[10] >= cut or test[s].index[0] >= cut
+
+
+# ---------- paper broker ----------
+def test_paper_broker_multi_positions(tmp_path):
+    b = PaperBroker(tmp_path / "s.json", 1000, fee=0.001, slippage=0)
+    b.buy("BTC/EUR", 400, 100)
+    b.buy("ETH/EUR", 300, 10)
+    assert b.state.cash == pytest.approx(300)
+    assert set(b.open_symbols()) == {"BTC/EUR", "ETH/EUR"}
+    trade = b.sell_all("BTC/EUR", 110, "test")
+    assert trade["pnl"] == pytest.approx(400 / 1.001 * 1.1 * 0.999 - 400)
+    b2 = PaperBroker(tmp_path / "s.json", 1000, 0.001, 0)  # rechargement depuis le disque
+    assert b2.open_symbols() == ["ETH/EUR"]
+    assert b2.state.cash == pytest.approx(b.state.cash)
+
+
+def test_old_state_file_is_migrated(tmp_path):
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps({"cash": 50.0, "qty": 0.01, "entry_price": 90000.0,
+                                "entry_time": "x", "entry_cost": 900.0, "realized_pnl": -3.0,
+                                "halted": False, "last_candle": "2026-01-01", "trades": []}))
+    b = PaperBroker(path, 1000, 0.001, 0)
+    assert b.position("BTC/EUR").qty == 0.01
+    assert b.state.realized_pnl == -3.0
+
+
+# ---------- boucle live avec un faux exchange ----------
+class FakeExchange:
+    def __init__(self, data):
+        self.data = data
+        self.prices = {s: float(df["close"].iloc[-1]) for s, df in data.items()}
+        last = max(df.index[-1] for df in data.values())
+        self.now = int(last.timestamp() * 1000) + 4 * 3600_000 + 1
+
+    def parse_timeframe(self, tf):
+        return 4 * 3600
+
+    def milliseconds(self):
+        return self.now
+
+    def fetch_tickers(self, symbols):
+        return {s: {"last": self.prices[s]} for s in symbols}
+
+    def fetch_ticker(self, s):
+        return {"last": self.prices[s]}
+
+    def fetch_ohlcv(self, s, tf, limit=300):
+        d = self.data[s].iloc[-limit:]
+        return [[int(t.timestamp() * 1000), *row] for t, row in zip(d.index, d.values.tolist())]
+
+
+def make_bot(tmp_path, data):
+    cfg = {**CFG, "mode": "paper", "symbols": list(data)}
+    broker = PaperBroker(tmp_path / "s.json", 1000, 0.001, 0.0005)
+    return Bot(cfg, FakeExchange(data), broker, type("N", (), {"send": lambda self, t: None})())
+
+
+def cut_at_last_entry(df):
+    sig = generate_signals(df, CFG["strategy"])
+    return df.iloc[: np.flatnonzero(sig["entry"].to_numpy())[-1] + 1]
+
+
+def test_live_multi_buys_with_equal_pockets(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    eth = cut_at_last_entry(synthetic(seed=2, vol=0.025, base=2000))
+    shift = btc.index[-1] - eth.index[-1]
+    eth.index = eth.index + shift  # même heure de dernière bougie
+    bot = make_bot(tmp_path, {"BTC/EUR": btc, "ETH/EUR": eth})
+    assert bot.step()
+    pos = bot.broker.state.positions
+    assert set(pos) == {"BTC/EUR", "ETH/EUR"}
+    frac = CFG["risk"]["position_fraction"]
+    assert pos["BTC/EUR"]["entry_cost"] == pytest.approx(1000 / 2 * frac)
+    bot.step()  # même bougie → pas de double achat
+    assert len(bot.broker.state.positions) == 2 and not bot.broker.state.trades
+
+
+def test_live_kill_switch_sells_everything(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"BTC/EUR": btc})
+    bot.step()
+    assert bot.broker.position("BTC/EUR")
+    bot.ex.prices["BTC/EUR"] *= 0.5  # krach de -50 %
+    assert bot.step() is False
+    assert bot.broker.state.halted and not bot.broker.state.positions

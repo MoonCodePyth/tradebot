@@ -1,0 +1,10 @@
+services:
+  tradebot:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./state:/app/state
+      - ./logs:/app/logs
+      - ./data:/app/data
