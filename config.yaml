@@ -15,6 +15,12 @@ symbols:
   - ETH/EUR
   - SOL/EUR
   - XRP/EUR
+  - ADA/EUR
+  - AVAX/EUR
+  - LINK/EUR
+  - DOGE/EUR
+  - DOT/EUR
+  - LTC/EUR
 timeframe: 4h              # 1m 5m 15m 30m 1h 4h 1d — en 1h, les frais mangeaient tout
 
 # paper   = simulation locale avec les VRAIS prix (aucune clé requise)
