@@ -152,8 +152,11 @@ class FakeExchange:
     def fetch_ticker(self, s):
         return {"last": self.prices[s]}
 
-    def fetch_ohlcv(self, s, tf, limit=300):
-        d = self.data[s].iloc[-limit:]
+    def fetch_ohlcv(self, s, tf, since=None, limit=300):
+        d = self.data[s]
+        if since is not None:
+            d = d[d.index >= pd.Timestamp(since, unit="ms", tz="UTC")]
+        d = d.iloc[:limit] if since is not None else d.iloc[-limit:]
         return [[int(t.timestamp() * 1000), *row] for t, row in zip(d.index, d.values.tolist())]
 
 
@@ -254,3 +257,83 @@ def test_regime_catches_late_trend_confirmation():
     assert regime["entry"].sum() >= 1
     assert regime["entry"].idxmax() >= cross["ema_fast"].gt(cross["ema_slow"]).idxmax()
     assert cross["entry"].sum() == 0  # le croisement a eu lieu sous l'EMA de tendance
+
+
+# ---------- machine learning (v3) ----------
+from tradebot.ml import FEATURES, make_features, make_labels, predict_last, train_final, walk_forward
+
+ML = {"horizon_bars": 6, "target_return": 0.01, "entry_proba": 0.55, "exit_proba": 0.45,
+      "use_trend_filter": False, "min_train_bars": 800, "retrain_every_bars": 300}
+
+
+def momentum_series(n=4000, seed=0, base=100, start="2023-01-01"):
+    """Rendements autocorrélés : il y a un vrai signal à apprendre."""
+    rng = np.random.default_rng(seed)
+    r = np.zeros(n)
+    for i in range(1, n):
+        r[i] = 0.5 * r[i - 1] + rng.normal(0, 0.01)
+    close = base * np.exp(np.cumsum(r))
+    idx = pd.date_range(start, periods=n, freq="4h", tz="UTC", name="time")
+    open_ = np.r_[close[0], close[:-1]]
+    return pd.DataFrame({"open": open_, "high": np.maximum(open_, close) * 1.002,
+                         "low": np.minimum(open_, close) * 0.998, "close": close, "volume": 1.0}, index=idx)
+
+
+def test_features_do_not_use_future():
+    df = synthetic(vol=0.02)
+    full, cut = make_features(df), make_features(df.iloc[:2000])
+    pd.testing.assert_frame_equal(full.iloc[:2000], cut)
+
+
+def test_labels_look_forward_only_for_target():
+    df = synthetic()
+    y = make_labels(df, 6, 0.01)
+    assert y.iloc[-6:].isna().all() and y.iloc[:-6].notna().all()
+    fwd = df["close"].shift(-6) / df["close"] - 1
+    assert ((fwd > 0.01).astype(float)[:-6] == y[:-6]).all()
+
+
+def test_walk_forward_embargo_and_out_of_sample():
+    data = {"A/EUR": momentum_series(seed=1), "B/EUR": momentum_series(seed=2, base=50)}
+    proba, oos_start, auc, folds = walk_forward(data, ML)
+    assert folds
+    for f in folds:
+        # au moins `horizon` bougies entre la fin de l'entraînement et la période prédite
+        assert f["fold_start"] - f["train_end"] >= pd.Timedelta(hours=4 * ML["horizon_bars"])
+    assert proba["A/EUR"][proba["A/EUR"].index < oos_start].isna().all()
+    assert proba["A/EUR"][proba["A/EUR"].index >= oos_start].notna().mean() > 0.9
+
+
+def test_model_learns_real_signal_but_not_noise():
+    signal = {"A/EUR": momentum_series(seed=1), "B/EUR": momentum_series(seed=2, base=50)}
+    noise = {"A/EUR": synthetic(seed=1, vol=0.01), "B/EUR": synthetic(seed=2, vol=0.01, base=50)}
+    auc_signal = walk_forward(signal, ML)[2]
+    auc_noise = walk_forward(noise, ML)[2]
+    assert auc_signal > 0.55          # il apprend quand il y a quelque chose à apprendre
+    assert abs(auc_noise - 0.5) < 0.05  # et n'invente rien sur du hasard pur
+
+
+def test_ml_signals_from_proba():
+    df = synthetic(n=300)
+    p = pd.Series(np.nan, index=df.index)
+    p.iloc[100], p.iloc[150] = 0.70, 0.30
+    sig = generate_signals(df.assign(ml_proba=p), {**CFG["strategy"], **ML, "type": "ml"})
+    assert sig["entry"].sum() == 1 and sig["entry"].iloc[100]
+    assert sig["exit"].sum() == 1 and sig["exit"].iloc[150]
+
+
+def test_live_with_ml_model(tmp_path):
+    data = {"A/EUR": momentum_series(seed=1), "B/EUR": momentum_series(seed=2, base=50)}
+    mc = {**ML, "model_path": str(tmp_path / "m.joblib")}
+    bundle = train_final(data, mc)
+    assert bundle["features"] == FEATURES and 0 <= predict_last(bundle, data["A/EUR"]) <= 1
+    cfg = {**CFG, "mode": "paper", "symbols": list(data), "ml": {**mc, "entry_proba": 0.0},  # 0.0 → achète forcément
+           "strategy": {**CFG["strategy"], "type": "ml"}}
+    bot = Bot(cfg, FakeExchange(data), PaperBroker(tmp_path / "s.json", 1000, 0.001, 0), FakeNotifier())
+    bot.daily_hour_utc = -1
+    assert bot.step()
+    assert set(bot.broker.state.positions) == {"A/EUR", "B/EUR"}
+    assert bot.last_analysis["A/EUR"]["proba"] is not None
+    bot.notify.inbox = ["/status"]
+    bot.step()
+    assert "Tradebot (ML)" in bot.notify.sent[-1]

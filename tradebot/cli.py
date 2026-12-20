@@ -132,6 +132,44 @@ def cmd_research(cfg, args):
     print(f"📁 {REPORTS / 'research.csv'}")
 
 
+def cmd_ml_backtest(cfg, args):
+    from .ml_backtest import run_ml_backtest
+
+    print("Walk-forward en cours (entraînements successifs, ~1 min)…")
+    table, info = run_ml_backtest(cfg)
+    REPORTS.mkdir(exist_ok=True)
+    table.to_csv(REPORTS / "ml_backtest.csv")
+    pd.set_option("display.width", 250)
+    f = info["folds"]
+    print(f"\n{info['n_symbols']} paires | {len(f)} réentraînements | période jamais vue : "
+          f"{info['oos_start']:%Y-%m-%d} → aujourd'hui (coupée le {info['mid']:%Y-%m-%d})")
+    auc = info["auc"]
+    verdict = "aucun pouvoir prédictif" if auc < 0.52 else "faible mais réel" if auc < 0.56 else "intéressant"
+    print(f"AUC hors échantillon : {auc:.3f}  (0.50 = hasard, 0.55+ = utile en trading) → {verdict}")
+    print("\n=== RÈGLES vs MACHINE LEARNING (même période, jamais vue par le modèle) ===")
+    print(table.to_string())
+    ml_rows = table[table.index.str.startswith("ML")]
+    best = ml_rows["robustesse"].idxmax()
+    b, base = table.loc[best], table.loc["Règles actuelles"]
+    print()
+    if b["robustesse"] > max(base["robustesse"], 0) and b["profit_factor"] > 1:
+        print(f"🏆 {best} bat les règles de façon robuste (robustesse {b['robustesse']} vs {base['robustesse']}).")
+        print("   → candidat pour le paper trading (python -m tradebot ml-train, puis strategy.type: ml).")
+    else:
+        print(f"⚖️  Le ML ne bat pas les règles de façon robuste (meilleur : {best}, robustesse {b['robustesse']}"
+              f" vs {base['robustesse']} pour les règles).")
+        print("   → on garde les règles en production.")
+    print(f"📁 {REPORTS / 'ml_backtest.csv'}")
+
+
+def cmd_ml_train(cfg, args):
+    from .ml import ml_cfg, train_final
+
+    bundle = train_final(load_all(cfg), ml_cfg(cfg))
+    print(f"✅ Modèle entraîné sur {bundle['n_rows']} exemples ({len(bundle['symbols'])} paires), "
+          f"jusqu'au {bundle['trained_until'][:10]} → {ml_cfg(cfg)['model_path']}")
+
+
 def cmd_live(cfg, args):
     from .live import run_live
     run_live(cfg, once=args.once)
@@ -147,12 +185,15 @@ def main(argv=None):
         sp = sub.add_parser(name)
         sp.add_argument("--data", help="CSV OHLCV alternatif")
     sub.add_parser("research", help="compare les variantes de stratégie et de paires")
+    sub.add_parser("ml-backtest", help="walk-forward : machine learning vs règles")
+    sub.add_parser("ml-train", help="entraîne le modèle final pour le live")
     lp = sub.add_parser("live", help="lance le bot (mode défini dans config.yaml)")
     lp.add_argument("--once", action="store_true", help="un seul tour de boucle (test)")
     args = p.parse_args(argv)
     cfg = load_config(args.config)
     {"download": cmd_download, "backtest": cmd_backtest,
-     "optimize": cmd_optimize, "research": cmd_research, "live": cmd_live}[args.cmd](cfg, args)
+     "optimize": cmd_optimize, "research": cmd_research,
+     "ml-backtest": cmd_ml_backtest, "ml-train": cmd_ml_train, "live": cmd_live}[args.cmd](cfg, args)
 
 
 if __name__ == "__main__":

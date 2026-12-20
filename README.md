@@ -18,11 +18,14 @@ tradebot/
 │   ├── strategy.py      # croisement EMA + filtre RSI → signaux entry/exit
 │   ├── backtest.py      # moteur événementiel : frais, slippage, SL/TP, métriques
 │   ├── optimize.py      # grille sur l'entraînement, verdict sur le test
+│   ├── research.py      # comparaison de variantes (paires, mode d'entrée)
+│   ├── ml.py            # features, cible, walk-forward, modèle (v3)
+│   ├── ml_backtest.py   # règles vs ML hors échantillon
 │   ├── broker.py        # PaperBroker (simulation) / ExchangeBroker (ccxt)
 │   ├── live.py          # boucle continue + garde-fous
 │   ├── notifier.py      # alertes Telegram
 │   └── cli.py           # python -m tradebot …
-├── tests/               # 14 tests pytest (anti-lookahead, frais, broker, boucle live…)
+├── tests/               # 24 tests pytest (anti-lookahead, frais, broker, boucle live…)
 ├── Dockerfile
 └── docker-compose.yml
 ```
@@ -36,6 +39,27 @@ Les paires sont listées dans `config.yaml` (`symbols:`), toutes dans la même d
 - Le kill switch surveille la perte **totale** du portefeuille et solde toutes les positions.
 - Une paire en erreur (ordre trop petit, API) n'empêche pas les autres de tourner.
 - Sur OKX, ta clé API doit autoriser **chaque** crypto de la liste (champ « Crypto »).
+
+## Machine learning (v3)
+
+Stratégie alternative (`strategy.type: ml`) : un modèle de gradient boosting (scikit-learn),
+appris sur **toutes les paires à la fois**, prédit la probabilité d'une hausse de plus de 1 %
+dans les 24h. Achat au-dessus de `ml.entry_proba`, vente sous `ml.exit_proba`, avec les mêmes
+stop-loss, take-profit et kill switch que les règles.
+
+Garde-fous spécifiques au ML :
+- **Walk-forward** : entraînement sur le passé, prédiction de la période suivante, réentraînement
+  tous les ~90 jours ; aucune prédiction n'est faite sur des données vues à l'entraînement.
+- **Embargo** de 24h entre fin d'entraînement et période prédite (la cible regarde 24h devant).
+- **Modèle très régularisé** (arbres de profondeur 2) : un modèle plus riche apprenait par cœur
+  (AUC 0.90 en entraînement, 0.49 hors échantillon).
+- **Tests de contrôle** : le modèle doit trouver un signal planté (AUC ≈ 0.61) et ne rien trouver
+  sur du hasard pur (AUC ≈ 0.50, zéro trade).
+
+```bash
+python -m tradebot ml-backtest   # règles vs ML sur la même période jamais vue
+python -m tradebot ml-train      # modèle final → models/ml_model.joblib
+```
 
 ## Garde-fous intégrés
 
@@ -68,7 +92,7 @@ python -m pytest -q             # tests
 cd tradebot
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m pytest -q             # doit afficher 14 passed
+python -m pytest -q             # doit afficher 24 passed
 cp .env.example .env
 ```
 

@@ -15,12 +15,15 @@ Deux modes d'entrée (`entry_mode`) :
 Les signaux sont calculés sur la clôture d'une bougie : ils ne doivent être exécutés
 qu'à l'ouverture de la bougie suivante (pas de regard dans le futur).
 """
+import numpy as np
 import pandas as pd
 
 from .indicators import ema, rsi
 
 
 def warmup_bars(params: dict) -> int:
+    if params.get("type") == "ml":
+        return 0  # les probas n'existent qu'après les features (déjà NaN pendant le préchauffage)
     return max(int(params["slow_ema"]), int(params["rsi_period"]), int(params.get("trend_ema", 0))) + 1
 
 
@@ -46,7 +49,15 @@ def generate_signals(df: pd.DataFrame, params: dict) -> pd.DataFrame:
         uptrend = pd.Series(True, index=out.index)
 
     rsi_ok = out["rsi"] < float(params["rsi_max"])
-    if params.get("entry_mode", "cross") == "regime":
+    if params.get("type") == "ml":
+        # La colonne ml_proba est ajoutée en amont (walk-forward en backtest, modèle en live).
+        proba = out["ml_proba"] if "ml_proba" in out else pd.Series(np.nan, index=out.index)
+        entry = proba > float(params["entry_proba"])
+        if params.get("use_trend_filter"):
+            entry &= uptrend
+        out["entry"] = entry
+        out["exit"] = proba < float(params["exit_proba"])
+    elif params.get("entry_mode", "cross") == "regime":
         regime = above & uptrend
         prev_regime = regime.shift(1, fill_value=False)
         out["entry"] = regime & ~prev_regime & rsi_ok & valid

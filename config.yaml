@@ -29,6 +29,7 @@ timeframe: 4h              # 1m 5m 15m 30m 1h 4h 1d — en 1h, les frais mangeai
 mode: paper
 
 strategy:
+  type: rules              # rules = règles EMA/RSI | ml = modèle de machine learning (v3)
   fast_ema: 8
   slow_ema: 50
   rsi_period: 14
@@ -59,7 +60,7 @@ optimize:
 
 live:
   poll_seconds: 60         # vérification stop-loss / take-profit
-  history_bars: 300
+  history_bars: 1000       # bougies chargées à chaque analyse (EMA 200 et features précises)
   paper_initial_cash: 1000
 
 telegram:
@@ -69,3 +70,13 @@ research:
   # paires testées par `python -m tradebot research` (téléchargées par `download`).
   # Celles absentes d'OKX sont ignorées automatiquement.
   candidates: [ADA/EUR, AVAX/EUR, LINK/EUR, DOGE/EUR, DOT/EUR, LTC/EUR]
+
+ml:
+  horizon_bars: 6          # le modèle prédit les 6 prochaines bougies (24h en 4h)
+  target_return: 0.01      # "hausse" = plus de +1 % sur l'horizon
+  entry_proba: 0.55        # achat si probabilité de hausse > 55 %
+  exit_proba: 0.45         # vente si elle retombe sous 45 %
+  use_trend_filter: false  # true = n'acheter qu'au-dessus de l'EMA de tendance
+  min_train_bars: 2190     # 1 an d'historique avant la 1re prédiction (walk-forward)
+  retrain_every_bars: 540  # réentraînement tous les ~90 jours (walk-forward)
+  model_path: models/ml_model.joblib

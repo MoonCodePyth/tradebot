@@ -85,6 +85,22 @@ def get_symbols(cfg: dict) -> list[str]:
     return syms
 
 
+def fetch_recent(ex, symbol: str, timeframe: str, bars: int, page: int = 100) -> pd.DataFrame:
+    """Les `bars` dernières bougies clôturées (paginé : OKX limite chaque requête)."""
+    tf_ms = ex.parse_timeframe(timeframe) * 1000
+    now = ex.milliseconds()
+    since = now - (bars + 1) * tf_ms
+    rows: list = []
+    while since < now:
+        batch = [b for b in ex.fetch_ohlcv(symbol, timeframe, since=since, limit=page) if b[0] >= since]
+        if not batch:
+            since += page * tf_ms
+            continue
+        rows += batch
+        since = batch[-1][0] + tf_ms
+    return drop_incomplete(to_frame(rows), tf_ms, now) if rows else to_frame([])
+
+
 def data_path(cfg: dict, symbol: str) -> Path:
     sym = symbol.replace("/", "")
     return DATA_DIR / f"{cfg['exchange']}_{sym}_{cfg['timeframe']}.csv"

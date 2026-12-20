@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .broker import BaseBroker, ExchangeBroker, PaperBroker
-from .data import drop_incomplete, get_symbols, make_exchange, to_frame
+from .data import fetch_recent, get_symbols, make_exchange
 from .notifier import Notifier
 from .strategy import generate_signals
 
@@ -54,6 +54,15 @@ class Bot:
         self.tf = cfg["timeframe"]
         self.tf_ms = exchange.parse_timeframe(self.tf) * 1000
         self.risk = cfg["risk"]
+        self.ml = None
+        self.params = dict(cfg["strategy"])
+        if self.params.get("type") == "ml":
+            from .ml import load_model, ml_cfg
+            mc = ml_cfg(cfg)
+            self.ml = load_model(mc["model_path"])
+            self.params = {**self.params, **mc}
+            log.info("Modèle ML chargé (entraîné jusqu'au %s, %d exemples)",
+                     self.ml["trained_until"][:10], self.ml["n_rows"])
         self.last_analysis: dict[str, dict] = {}   # dernière analyse par paire (pour /status)
         self.last_prices: dict[str, float] = {}
         self.daily_hour_utc = int(cfg.get("telegram", {}).get("daily_summary_hour_utc", 18))
@@ -112,22 +121,28 @@ class Bot:
         return min(self.risk["max_quote_per_trade"], available * frac)
 
     def on_new_candle(self, symbol: str, prices: dict[str, float]) -> None:
-        rows = self.ex.fetch_ohlcv(symbol, self.tf, limit=self.cfg["live"]["history_bars"])
-        df = drop_incomplete(to_frame(rows), self.tf_ms, self.ex.milliseconds())
+        df = fetch_recent(self.ex, symbol, self.tf, self.cfg["live"]["history_bars"])
         if df.empty:
             return
         candle_ms = int(df.index[-1].timestamp() * 1000)
         if self.broker.state.last_candle.get(symbol, 0) >= candle_ms:
             return  # bougie déjà traitée
-        sig = generate_signals(df, self.cfg["strategy"]).iloc[-1]
-        self.last_analysis[symbol] = {
+        proba = None
+        if self.ml is not None:
+            from .ml import predict_last
+            proba = predict_last(self.ml, df)
+            df = df.assign(ml_proba=float("nan"))
+            df.iloc[-1, df.columns.get_loc("ml_proba")] = proba
+        sig = generate_signals(df, self.params).iloc[-1]
+        self.last_analysis[symbol] = {"proba": proba,
             "time": df.index[-1].strftime("%d/%m %H:%M"), "close": float(sig.close),
             "ema_fast": float(sig.ema_fast), "ema_slow": float(sig.ema_slow), "rsi": float(sig.rsi),
             "ema_trend": float(sig.ema_trend) if "ema_trend" in sig else None,
         }
-        log.info("%s | bougie %s | close %.4f | EMA %.4f/%.4f | RSI %.1f | entry=%s exit=%s",
+        log.info("%s | bougie %s | close %.4f | EMA %.4f/%.4f | RSI %.1f%s | entry=%s exit=%s",
                  symbol, df.index[-1].strftime("%Y-%m-%d %H:%M"), sig.close, sig.ema_fast,
-                 sig.ema_slow, sig.rsi, sig.entry, sig.exit)
+                 sig.ema_slow, sig.rsi, f" | proba {proba:.3f}" if proba is not None else "",
+                 sig.entry, sig.exit)
 
         price = prices[symbol]
         if self.broker.position(symbol) and sig.exit:
@@ -178,7 +193,8 @@ class Bot:
 
     def status_text(self) -> str:
         s, prices = self.broker.state, self.last_prices
-        lines = [f"📊 Tradebot — {self.cfg['mode']} — {datetime.now(timezone.utc):%d/%m %H:%M} UTC"]
+        strat = "ML" if self.ml is not None else "règles"
+        lines = [f"📊 Tradebot ({strat}) — {self.cfg['mode']} — {datetime.now(timezone.utc):%d/%m %H:%M} UTC"]
         unreal = self.broker.unrealized_pnl(prices)
         if self.cfg["mode"] == "paper":
             equity = s.cash + self.broker.positions_value(prices)
@@ -200,7 +216,12 @@ class Bot:
                 continue
             trend_ok = a["ema_trend"] is None or a["close"] > a["ema_trend"]
             cross_ok = a["ema_fast"] > a["ema_slow"]
-            if not trend_ok:
+            if a.get("proba") is not None:
+                thr = self.params["entry_proba"]
+                why = f"proba de hausse {a['proba'] * 100:.0f} % (achat au-dessus de {thr * 100:.0f} %)"
+                if self.params.get("use_trend_filter") and not trend_ok:
+                    why += ", tendance baissière"
+            elif not trend_ok:
                 why = f"tendance baissière (prix < EMA{self.cfg['strategy'].get('trend_ema', 0)} {self._fmt(a['ema_trend'])})"
             elif not cross_ok:
                 gap = (a["ema_slow"] / a["ema_fast"] - 1) * 100

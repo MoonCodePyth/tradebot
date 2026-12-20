@@ -8,3 +8,4 @@ services:
       - ./state:/app/state
       - ./logs:/app/logs
       - ./data:/app/data
+      - ./models:/app/models
