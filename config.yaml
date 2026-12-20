@@ -28,6 +28,7 @@ strategy:
   rsi_period: 14
   rsi_max: 80              # pas d'achat si RSI au-dessus (marché suracheté)
   trend_ema: 200           # n'acheter que si prix > EMA 200 (0 = désactivé)
+  entry_mode: cross        # cross = sur le croisement exact | regime = dès que toutes les conditions sont réunies
 
 risk:
   position_fraction: 0.95  # part du cash engagée par trade
@@ -57,3 +58,8 @@ live:
 
 telegram:
   daily_summary_hour_utc: 18  # résumé automatique chaque soir (18h UTC = 19h à Paris)
+
+research:
+  # paires testées par `python -m tradebot research` (téléchargées par `download`).
+  # Celles absentes d'OKX sont ignorées automatiquement.
+  candidates: [ADA/EUR, AVAX/EUR, LINK/EUR, DOGE/EUR, DOT/EUR, LTC/EUR]

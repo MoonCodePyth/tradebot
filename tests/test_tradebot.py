@@ -221,3 +221,36 @@ def test_telegram_status_and_trades(tmp_path):
     bot.notify.inbox = ["/trades"]
     bot.step()
     assert "❌ BTC" in bot.notify.sent[-1]
+
+
+# ---------- mode d'entrée "regime" ----------
+REGIME = {**CFG["strategy"], "entry_mode": "regime"}
+
+
+def test_regime_does_not_use_future():
+    df = synthetic(vol=0.02)
+    full = generate_signals(df, REGIME)
+    cut = generate_signals(df.iloc[:2000], REGIME)
+    pd.testing.assert_series_equal(full["entry"].iloc[:2000], cut["entry"])
+    pd.testing.assert_series_equal(full["exit"].iloc[:2000], cut["exit"])
+
+
+def test_regime_entries_alternate_with_exits():
+    sig = generate_signals(synthetic(vol=0.02), REGIME)
+    events = sig.loc[sig["entry"] | sig["exit"], "entry"].tolist()
+    # jamais deux entrées de suite sans sortie entre les deux (le RSI peut sauter une entrée)
+    assert all(not (a and b) for a, b in zip(events, events[1:]))
+
+
+def test_regime_catches_late_trend_confirmation():
+    """Croisement des EMA alors que le prix est encore sous l'EMA de tendance,
+    puis la tendance se confirme : 'cross' rate l'occasion, 'regime' la prend."""
+    p = {**CFG["strategy"], "fast_ema": 3, "slow_ema": 6, "trend_ema": 30, "rsi_max": 101}
+    close = np.r_[np.linspace(100, 60, 60), np.linspace(60, 62, 10), np.linspace(62, 120, 60)]
+    idx = pd.date_range("2024-01-01", periods=len(close), freq="4h", tz="UTC", name="time")
+    df = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1.0}, index=idx)
+    cross = generate_signals(df, {**p, "entry_mode": "cross"})
+    regime = generate_signals(df, {**p, "entry_mode": "regime"})
+    assert regime["entry"].sum() >= 1
+    assert regime["entry"].idxmax() >= cross["ema_fast"].gt(cross["ema_slow"]).idxmax()
+    assert cross["entry"].sum() == 0  # le croisement a eu lieu sous l'EMA de tendance

@@ -53,13 +53,22 @@ def symbol_table(res) -> pd.DataFrame:
 
 
 def cmd_download(cfg, args):
-    for symbol in get_symbols(cfg):
+    symbols = list(dict.fromkeys(get_symbols(cfg) + cfg.get("research", {}).get("candidates", [])))
+    missing = []
+    for symbol in symbols:
         print(f"\nTéléchargement {symbol} {cfg['timeframe']} depuis {cfg['backtest']['since']}…")
-        df = download_ohlcv(cfg["exchange"], symbol, cfg["timeframe"], cfg["backtest"]["since"],
-                            options=cfg.get("exchange_options"))
+        try:
+            df = download_ohlcv(cfg["exchange"], symbol, cfg["timeframe"], cfg["backtest"]["since"],
+                                options=cfg.get("exchange_options"))
+        except SystemExit as exc:  # paire absente de l'exchange → on continue avec les autres
+            print(f"⏭️  {symbol} ignorée : {str(exc)[:120]}")
+            missing.append(symbol)
+            continue
         path = data_path(cfg, symbol)
         save_csv(df, path)
         print(f"✅ {len(df)} bougies → {path}")
+    if missing:
+        print(f"\nPaires indisponibles : {', '.join(missing)}")
 
 
 def cmd_backtest(cfg, args):
@@ -101,6 +110,28 @@ def cmd_optimize(cfg, args):
     print("   Ne copie dans config.yaml que des paramètres qui tiennent sur le test.")
 
 
+def cmd_research(cfg, args):
+    from .research import run_research
+
+    table, per_pair, best = run_research(cfg)
+    REPORTS.mkdir(exist_ok=True)
+    table.to_csv(REPORTS / "research.csv")
+    pd.set_option("display.width", 250)
+    print("\n=== COMPARAISON DES VARIANTES (classées par robustesse) ===")
+    print(table.to_string())
+    b = table.loc[best]
+    if b["robustesse"] > 0 and b["test profit_factor"] > 1:
+        print(f"\n🏆 Variante la plus robuste : {best}")
+    else:
+        print(f"\n⚖️  Aucune variante n'est rentable de façon robuste (meilleure : {best}).")
+        print("    → garder la config actuelle, ou passer à la v3 (machine learning).")
+    print("\nDétail par paire (période complète) :")
+    print(per_pair[best].to_string())
+    print("\n👉 Robustesse = le plus petit Sharpe entre entraînement et test.")
+    print("   Une variante n'est intéressante que si sa robustesse est > 0 et son profit_factor test > 1.")
+    print(f"📁 {REPORTS / 'research.csv'}")
+
+
 def cmd_live(cfg, args):
     from .live import run_live
     run_live(cfg, once=args.once)
@@ -115,12 +146,13 @@ def main(argv=None):
     for name in ("backtest", "optimize"):
         sp = sub.add_parser(name)
         sp.add_argument("--data", help="CSV OHLCV alternatif")
+    sub.add_parser("research", help="compare les variantes de stratégie et de paires")
     lp = sub.add_parser("live", help="lance le bot (mode défini dans config.yaml)")
     lp.add_argument("--once", action="store_true", help="un seul tour de boucle (test)")
     args = p.parse_args(argv)
     cfg = load_config(args.config)
     {"download": cmd_download, "backtest": cmd_backtest,
-     "optimize": cmd_optimize, "live": cmd_live}[args.cmd](cfg, args)
+     "optimize": cmd_optimize, "research": cmd_research, "live": cmd_live}[args.cmd](cfg, args)
 
 
 if __name__ == "__main__":

@@ -94,6 +94,11 @@ def load_all(cfg: dict) -> dict[str, pd.DataFrame]:
     return {s: load_csv(data_path(cfg, s)) for s in get_symbols(cfg)}
 
 
+def load_available(cfg: dict, symbols: list[str]) -> dict[str, pd.DataFrame]:
+    """Charge les paires déjà téléchargées, ignore les autres."""
+    return {s: load_csv(data_path(cfg, s)) for s in symbols if data_path(cfg, s).exists()}
+
+
 def save_csv(df: pd.DataFrame, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path)

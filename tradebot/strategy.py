@@ -5,6 +5,13 @@
           que dans un marché haussier de fond
 - Sortie : l'EMA rapide repasse sous l'EMA lente (+ stop-loss / take-profit gérés ailleurs)
 
+Deux modes d'entrée (`entry_mode`) :
+- "cross"  (historique) : on n'achète QUE sur la bougie exacte du croisement des EMA.
+            Si la tendance de fond n'est pas encore validée à ce moment-là, l'occasion est perdue.
+- "regime" : on achète dès que TOUTES les conditions deviennent vraies ensemble
+            (EMA rapide > lente ET prix > EMA de tendance), peu importe laquelle arrive en
+            dernier ; on ressort dès que l'une d'elles redevient fausse.
+
 Les signaux sont calculés sur la clôture d'une bougie : ils ne doivent être exécutés
 qu'à l'ouverture de la bougie suivante (pas de regard dans le futur).
 """
@@ -38,6 +45,13 @@ def generate_signals(df: pd.DataFrame, params: dict) -> pd.DataFrame:
     else:
         uptrend = pd.Series(True, index=out.index)
 
-    out["entry"] = cross_up & (out["rsi"] < float(params["rsi_max"])) & uptrend & valid
-    out["exit"] = cross_down & valid
+    rsi_ok = out["rsi"] < float(params["rsi_max"])
+    if params.get("entry_mode", "cross") == "regime":
+        regime = above & uptrend
+        prev_regime = regime.shift(1, fill_value=False)
+        out["entry"] = regime & ~prev_regime & rsi_ok & valid
+        out["exit"] = ~regime & prev_regime & valid
+    else:
+        out["entry"] = cross_up & rsi_ok & uptrend & valid
+        out["exit"] = cross_down & valid
     return out
