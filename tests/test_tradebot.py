@@ -337,3 +337,16 @@ def test_live_with_ml_model(tmp_path):
     bot.notify.inbox = ["/status"]
     bot.step()
     assert "Tradebot (ML)" in bot.notify.sent[-1]
+
+
+def test_notifier_prefix_and_commands_switch(monkeypatch):
+    from tradebot.notifier import Notifier
+    monkeypatch.setenv("TELEGRAM_TOKEN", "x")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    sent = []
+    n = Notifier("ML", commands=False)
+    n._api = lambda method, payload=None, timeout=10: sent.append((method, payload)) or {"result": []}
+    n.send("hello")
+    assert sent[-1][1]["text"] == "[ML] hello"
+    assert n.poll_commands() == [] and all(m == "sendMessage" for m, _ in sent)  # ne lit jamais les commandes
+    yaml.safe_load(open("config-ml.yaml", encoding="utf-8"))["strategy"]["type"] == "ml"

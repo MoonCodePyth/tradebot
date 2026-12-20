@@ -103,7 +103,7 @@ def walk_forward(data: dict[str, pd.DataFrame], mc: dict):
     if len(times) <= start + H:
         raise SystemExit(f"Pas assez d'historique : {len(times)} bougies, il en faut > {start + H}.")
 
-    t = ds.index.values
+    t = ds.index.tz_convert(None).to_numpy()  # dates UTC sans fuseau, comparables aux bornes ci-dessous
     X = ds[FEATURES].to_numpy()
     y = ds["_y"].to_numpy()
     proba = np.full(len(ds), np.nan)
@@ -112,8 +112,8 @@ def walk_forward(data: dict[str, pd.DataFrame], mc: dict):
         fold_start = times[k]
         fold_end = times[k + step] if k + step < len(times) else None
         train_end = times[k - H]  # embargo : la cible d'une ligne d'entraînement finit avant fold_start
-        tr = (t < train_end.to_datetime64()) & ~np.isnan(y)
-        te = (t >= fold_start.to_datetime64()) & (True if fold_end is None else t < fold_end.to_datetime64())
+        tr = (t < train_end.tz_convert(None).to_datetime64()) & ~np.isnan(y)
+        te = (t >= fold_start.tz_convert(None).to_datetime64()) & (True if fold_end is None else t < fold_end.tz_convert(None).to_datetime64())
         if tr.sum() < 500 or te.sum() == 0:
             continue
         model = new_model().fit(X[tr], y[tr])

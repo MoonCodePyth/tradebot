@@ -262,7 +262,8 @@ class Bot:
 def run_live(cfg: dict, once: bool = False) -> None:
     setup_logging()
     ex, broker = build_broker(cfg)
-    bot = Bot(cfg, ex, broker, Notifier())
+    tg = cfg.get("telegram") or {}
+    bot = Bot(cfg, ex, broker, Notifier(tg.get("name", ""), tg.get("commands", True)))
     bot.notify.send(f"🤖 Tradebot démarré | mode={cfg['mode']} | {', '.join(bot.symbols)} | {cfg['timeframe']}")
     errors = 0
     while True:

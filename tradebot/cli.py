@@ -148,7 +148,10 @@ def cmd_ml_backtest(cfg, args):
     print(f"AUC hors échantillon : {auc:.3f}  (0.50 = hasard, 0.55+ = utile en trading) → {verdict}")
     print("\n=== RÈGLES vs MACHINE LEARNING (même période, jamais vue par le modèle) ===")
     print(table.to_string())
-    ml_rows = table[table.index.str.startswith("ML")]
+    ml_rows = table[table.index.str.startswith("ML") & (table["nb_trades"] >= 20)]
+    if ml_rows.empty:
+        print("\n⚖️  Aucune variante ML n'a fait assez de trades (≥ 20) pour être jugée. → on garde les règles.")
+        return
     best = ml_rows["robustesse"].idxmax()
     b, base = table.loc[best], table.loc["Règles actuelles"]
     print()

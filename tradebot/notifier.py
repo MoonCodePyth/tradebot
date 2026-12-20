@@ -10,7 +10,9 @@ log = logging.getLogger("tradebot")
 
 
 class Notifier:
-    def __init__(self):
+    def __init__(self, name: str = "", commands: bool = True):
+        self.name = name                # préfixe des messages, ex. "[ML]"
+        self.commands = commands        # un seul bot par token peut lire les commandes
         self.token = os.getenv("TELEGRAM_TOKEN")
         self.chat_id = os.getenv("TELEGRAM_CHAT_ID")
         self.offset: int | None = None  # prochain update Telegram à lire
@@ -27,6 +29,8 @@ class Notifier:
             return json.loads(resp.read())
 
     def send(self, text: str) -> None:
+        if self.name:
+            text = f"[{self.name}] {text}"
         log.info("NOTIF | %s", text.replace("\n", " | "))
         if not self.enabled:
             return
@@ -38,7 +42,7 @@ class Notifier:
     def poll_commands(self) -> list[str]:
         """Renvoie les commandes reçues depuis le dernier appel (ex. ['/status']).
         Seuls les messages venant de TON chat sont pris en compte."""
-        if not self.enabled:
+        if not (self.enabled and self.commands):
             return []
         try:
             if self.offset is None:  # au démarrage : on ignore les vieux messages

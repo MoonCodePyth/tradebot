@@ -9,3 +9,14 @@ services:
       - ./logs:/app/logs
       - ./data:/app/data
       - ./models:/app/models
+
+  tradebot-ml:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./config-ml.yaml:/app/config.yaml:ro
+      - ./state-ml:/app/state
+      - ./logs-ml:/app/logs
+      - ./data:/app/data
+      - ./models:/app/models
