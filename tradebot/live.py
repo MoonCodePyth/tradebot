@@ -7,6 +7,7 @@
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .broker import BaseBroker, ExchangeBroker, PaperBroker
@@ -53,6 +54,10 @@ class Bot:
         self.tf = cfg["timeframe"]
         self.tf_ms = exchange.parse_timeframe(self.tf) * 1000
         self.risk = cfg["risk"]
+        self.last_analysis: dict[str, dict] = {}   # dernière analyse par paire (pour /status)
+        self.last_prices: dict[str, float] = {}
+        self.daily_hour_utc = int(cfg.get("telegram", {}).get("daily_summary_hour_utc", 18))
+        self.last_daily: str | None = None
 
     # ---------- données ----------
     def fetch_prices(self) -> dict[str, float]:
@@ -115,6 +120,11 @@ class Bot:
         if self.broker.state.last_candle.get(symbol, 0) >= candle_ms:
             return  # bougie déjà traitée
         sig = generate_signals(df, self.cfg["strategy"]).iloc[-1]
+        self.last_analysis[symbol] = {
+            "time": df.index[-1].strftime("%d/%m %H:%M"), "close": float(sig.close),
+            "ema_fast": float(sig.ema_fast), "ema_slow": float(sig.ema_slow), "rsi": float(sig.rsi),
+            "ema_trend": float(sig.ema_trend) if "ema_trend" in sig else None,
+        }
         log.info("%s | bougie %s | close %.4f | EMA %.4f/%.4f | RSI %.1f | entry=%s exit=%s",
                  symbol, df.index[-1].strftime("%Y-%m-%d %H:%M"), sig.close, sig.ema_fast,
                  sig.ema_slow, sig.rsi, sig.entry, sig.exit)
@@ -137,6 +147,7 @@ class Bot:
             log.error("Bot en état HALTED (kill switch). Supprime le fichier state pour relancer.")
             return False
         prices = self.fetch_prices()
+        self.last_prices = prices
         if self.check_kill_switch(prices):
             return False
 
@@ -149,12 +160,82 @@ class Bot:
             except Exception as exc:
                 log.exception("%s : %s", symbol, exc)
 
+        self.handle_commands()
+        self.maybe_daily_summary()
+
         s = self.broker.state
         held = ", ".join(f"{sym.split('/')[0]} {p['qty']:.5g}" for sym, p in s.positions.items()) or "aucune"
         log.info("Positions : %s | PnL réalisé %.2f | latent %.2f%s", held, s.realized_pnl,
                  self.broker.unrealized_pnl(prices),
                  f" | cash {s.cash:.2f}" if self.cfg["mode"] == "paper" else "")
         return True
+
+
+    # ---------- Telegram : /status, /trades, résumé quotidien ----------
+    @staticmethod
+    def _fmt(x: float) -> str:
+        return f"{x:,.2f}".replace(",", " ") if x >= 10 else f"{x:.4f}"
+
+    def status_text(self) -> str:
+        s, prices = self.broker.state, self.last_prices
+        lines = [f"📊 Tradebot — {self.cfg['mode']} — {datetime.now(timezone.utc):%d/%m %H:%M} UTC"]
+        unreal = self.broker.unrealized_pnl(prices)
+        if self.cfg["mode"] == "paper":
+            equity = s.cash + self.broker.positions_value(prices)
+            initial = self.cfg["live"]["paper_initial_cash"]
+            lines.append(f"💰 Capital : {equity:.2f} € ({(equity / initial - 1) * 100:+.2f} %) | cash {s.cash:.2f} €")
+        lines.append(f"📈 PnL réalisé : {s.realized_pnl:+.2f} € | latent : {unreal:+.2f} € | trades : {len(s.trades)}")
+        lines.append("")
+        for sym in self.symbols:
+            name = sym.split("/")[0]
+            price = prices.get(sym)
+            pos = self.broker.position(sym)
+            if pos and price:
+                pnl_pct = (price / pos.entry_price - 1) * 100
+                lines.append(f"🟢 {name} : EN POSITION | achat {self._fmt(pos.entry_price)} → {self._fmt(price)} ({pnl_pct:+.2f} %)")
+                continue
+            a = self.last_analysis.get(sym)
+            if not a:
+                lines.append(f"⚪ {name} : {self._fmt(price) if price else '?'} | pas encore analysé")
+                continue
+            trend_ok = a["ema_trend"] is None or a["close"] > a["ema_trend"]
+            cross_ok = a["ema_fast"] > a["ema_slow"]
+            if not trend_ok:
+                why = f"tendance baissière (prix < EMA{self.cfg['strategy'].get('trend_ema', 0)} {self._fmt(a['ema_trend'])})"
+            elif not cross_ok:
+                gap = (a["ema_slow"] / a["ema_fast"] - 1) * 100
+                why = f"attend le croisement (EMA rapide {gap:.2f} % sous la lente)"
+            else:
+                why = "tendance OK, attend un nouveau croisement"
+            lines.append(f"⏳ {name} : {self._fmt(a['close'])} | RSI {a['rsi']:.0f} | {why}")
+        return "\n".join(lines)
+
+    def trades_text(self, n: int = 5) -> str:
+        trades = self.broker.state.trades[-n:]
+        if not trades:
+            return "Aucun trade terminé pour l'instant."
+        lines = [f"🧾 {len(trades)} derniers trades :"]
+        for t in reversed(trades):
+            icon = "✅" if t["pnl"] > 0 else "❌"
+            lines.append(f"{icon} {t['symbol'].split('/')[0]} {t['entry_time'][:10]} → {t['exit_time'][:10]} | "
+                         f"{t['pnl']:+.2f} € ({t['reason']})")
+        return "\n".join(lines)
+
+    def handle_commands(self) -> None:
+        for cmd in self.notify.poll_commands():
+            if cmd in ("/status", "/start"):
+                self.notify.send(self.status_text())
+            elif cmd == "/trades":
+                self.notify.send(self.trades_text())
+            else:
+                self.notify.send("Commandes : /status (où j'en suis), /trades (derniers trades)")
+
+    def maybe_daily_summary(self) -> None:
+        now = datetime.now(timezone.utc)
+        today = now.strftime("%Y-%m-%d")
+        if now.hour == self.daily_hour_utc and self.last_daily != today:
+            self.last_daily = today
+            self.notify.send("🌙 Résumé du jour\n" + self.status_text())
 
 
 def run_live(cfg: dict, once: bool = False) -> None:

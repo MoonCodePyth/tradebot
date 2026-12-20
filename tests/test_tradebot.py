@@ -157,10 +157,24 @@ class FakeExchange:
         return [[int(t.timestamp() * 1000), *row] for t, row in zip(d.index, d.values.tolist())]
 
 
+class FakeNotifier:
+    def __init__(self):
+        self.sent, self.inbox = [], []
+
+    def send(self, text):
+        self.sent.append(text)
+
+    def poll_commands(self):
+        cmds, self.inbox = self.inbox, []
+        return cmds
+
+
 def make_bot(tmp_path, data):
     cfg = {**CFG, "mode": "paper", "symbols": list(data)}
     broker = PaperBroker(tmp_path / "s.json", 1000, 0.001, 0.0005)
-    return Bot(cfg, FakeExchange(data), broker, type("N", (), {"send": lambda self, t: None})())
+    bot = Bot(cfg, FakeExchange(data), broker, FakeNotifier())
+    bot.daily_hour_utc = -1  # pas de résumé quotidien pendant les tests
+    return bot
 
 
 def cut_at_last_entry(df):
@@ -191,3 +205,19 @@ def test_live_kill_switch_sells_everything(tmp_path):
     bot.ex.prices["BTC/EUR"] *= 0.5  # krach de -50 %
     assert bot.step() is False
     assert bot.broker.state.halted and not bot.broker.state.positions
+
+
+def test_telegram_status_and_trades(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"BTC/EUR": btc, "ETH/EUR": synthetic(seed=2, base=2000,
+                   start=str(btc.index[-1] - pd.Timedelta(hours=4 * 2999)))})
+    bot.notify.inbox = ["/status", "/trades", "/nimportequoi"]
+    bot.step()
+    status, trades, aide = bot.notify.sent[-3:]
+    assert "Capital" in status and "BTC : EN POSITION" in status and "ETH" in status
+    assert "Aucun trade" in trades
+    assert "/status" in aide
+    bot.ex.prices["BTC/EUR"] *= 0.9  # stop-loss → un trade terminé
+    bot.notify.inbox = ["/trades"]
+    bot.step()
+    assert "❌ BTC" in bot.notify.sent[-1]

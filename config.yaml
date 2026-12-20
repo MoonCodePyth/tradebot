@@ -54,3 +54,6 @@ live:
   poll_seconds: 60         # vérification stop-loss / take-profit
   history_bars: 300
   paper_initial_cash: 1000
+
+telegram:
+  daily_summary_hour_utc: 18  # résumé automatique chaque soir (18h UTC = 19h à Paris)
