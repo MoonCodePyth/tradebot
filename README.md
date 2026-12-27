@@ -71,6 +71,13 @@ python -m tradebot ml-train      # modèle final → models/ml_model.joblib
 
 Chacun a son argent fictif (`state/`, `state-ml/`, `state-court/`) : on compare en conditions réelles.
 
+## Déploiement automatique
+
+Sur le serveur, `deploy/auto-update.sh` tourne toutes les 10 minutes (cron). À chaque nouveau commit
+sur `main` : reconstruction de l'image, **tests lancés dans le conteneur**, puis redémarrage des bots.
+Si un test échoue, retour automatique à la version précédente. Notification Telegram dans les deux cas.
+Les secrets (`.env`), soldes (`state*/`), données et modèles ne sont jamais touchés.
+
 ## Garde-fous intégrés
 
 | Risque | Protection |

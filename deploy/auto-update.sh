@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Auto-mise à jour des bots depuis GitHub (lancé par cron toutes les 10 min sur le serveur).
+# Nouveau commit sur main → reconstruction → tests dans le conteneur → redémarrage.
+# Si les tests échouent : retour automatique à la version précédente. Notification Telegram.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+git fetch -q --depth 1 origin main || exit 0
+OLD=$(git rev-parse HEAD)
+NEW=$(git rev-parse origin/main)
+[ "$OLD" = "$NEW" ] && exit 0
+
+notify() {
+  local token chat
+  token=$(grep '^TELEGRAM_TOKEN=' .env | cut -d= -f2- | tr -d ' ')
+  chat=$(grep '^TELEGRAM_CHAT_ID=' .env | cut -d= -f2- | tr -d ' ')
+  [ -n "$token" ] && [ -n "$chat" ] && curl -s -o /dev/null "https://api.telegram.org/bot${token}/sendMessage" \
+    --data-urlencode "chat_id=${chat}" --data-urlencode "text=$1"
+}
+
+echo "$(date -u +%FT%TZ) mise à jour ${OLD:0:7} → ${NEW:0:7}"
+git reset -q --hard "$NEW"   # ne touche ni .env, ni state*/, ni data/, ni models/ (ignorés par git)
+mkdir -p state state-ml state-court logs logs-ml logs-court data models
+
+if docker compose build -q && docker compose run --rm --no-deps tradebot python -m pytest -q; then
+  docker compose up -d --remove-orphans
+  notify "🔄 Bots mis à jour : $(git log -1 --format=%s)"
+else
+  git reset -q --hard "$OLD"
+  docker compose build -q && docker compose up -d --remove-orphans
+  notify "❌ Mise à jour refusée (tests en échec), bots restés sur la version précédente : $(git log -1 --format=%s "$NEW")"
+fi
