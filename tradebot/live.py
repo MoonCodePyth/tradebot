@@ -110,6 +110,11 @@ class Bot:
         elif self.risk.get("take_profit") and price >= pos.entry_price * (1 + self.risk["take_profit"]):
             t = self.broker.sell_all(symbol, price, "take_profit")
             self.notify.send(f"🎯 TAKE-PROFIT {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
+        elif self.risk.get("max_hold_bars"):
+            held_ms = self.ex.milliseconds() - datetime.fromisoformat(pos.entry_time).timestamp() * 1000
+            if held_ms >= self.risk["max_hold_bars"] * self.tf_ms:
+                t = self.broker.sell_all(symbol, price, "duree_max")
+                self.notify.send(f"⏱️ DURÉE MAX {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
 
     # ---------- stratégie ----------
     def entry_budget(self, prices: dict[str, float]) -> float:
@@ -216,7 +221,10 @@ class Bot:
                 continue
             trend_ok = a["ema_trend"] is None or a["close"] > a["ema_trend"]
             cross_ok = a["ema_fast"] > a["ema_slow"]
-            if a.get("proba") is not None:
+            if self.params.get("entry_mode") == "meanrev":
+                why = (f"tendance baissière (prix < EMA{self.params.get('trend_ema', 0)})" if not trend_ok
+                       else f"attend une chute (RSI {a['rsi']:.0f}, achat sous {self.params['rsi_entry']})")
+            elif a.get("proba") is not None:
                 thr = self.params["entry_proba"]
                 why = f"proba de hausse {a['proba'] * 100:.0f} % (achat au-dessus de {thr * 100:.0f} %)"
                 if self.params.get("use_trend_filter") and not trend_ok:

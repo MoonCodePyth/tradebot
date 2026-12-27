@@ -58,6 +58,7 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
     fee, slip = float(bt["fee"]), float(bt["slippage"])
     frac = float(risk["position_fraction"])
     sl_pct, tp_pct = risk.get("stop_loss"), risk.get("take_profit")
+    max_hold = int(risk.get("max_hold_bars") or 0)  # 0 = pas de durée maximale
     initial = float(bt["initial_cash"])
 
     o, h, l, c = (sig[k].to_numpy() for k in ("open", "high", "low", "close"))
@@ -68,6 +69,7 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
     cash, qty = initial, 0.0
     entry_px = entry_cost = 0.0
     entry_time = None
+    entry_i = 0
     trades: list[Trade] = []
     equity = np.empty(n)
     in_pos = np.zeros(n, dtype=bool)
@@ -90,8 +92,11 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
             qty = entry_cost / (entry_px * (1 + fee))
             cash -= entry_cost
             entry_time = idx[i]
+            entry_i = i
         elif qty > 0 and exit_[i - 1]:
             close(i, o[i], "signal")
+        elif qty > 0 and max_hold and i - entry_i >= max_hold:
+            close(i, o[i], "duree_max")
 
         # 2) stop-loss / take-profit pendant la bougie (stop testé en premier = prudent)
         if qty > 0:

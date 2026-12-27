@@ -25,7 +25,7 @@ tradebot/
 │   ├── live.py          # boucle continue + garde-fous
 │   ├── notifier.py      # alertes Telegram
 │   └── cli.py           # python -m tradebot …
-├── tests/               # 24 tests pytest (anti-lookahead, frais, broker, boucle live…)
+├── tests/               # 28 tests pytest (anti-lookahead, frais, broker, boucle live…)
 ├── Dockerfile
 └── docker-compose.yml
 ```
@@ -61,6 +61,16 @@ python -m tradebot ml-backtest   # règles vs ML sur la même période jamais vu
 python -m tradebot ml-train      # modèle final → models/ml_model.joblib
 ```
 
+## Trois bots en parallèle (paper trading)
+
+| Service Docker | Config | Stratégie | Bougies |
+|---|---|---|---|
+| `tradebot` | `config.yaml` | Règles : croisement EMA + filtre de tendance (bot principal, commandes Telegram) | 4h |
+| `tradebot-ml` | `config-ml.yaml` | Machine learning, seuil 0.60 (messages `[ML]`) | 4h |
+| `tradebot-court` | `config-court.yaml` | Retour à la moyenne : achète une chute (RSI < 30) en tendance haussière, revend au rebond, SL -2 %, TP +3 %, 24h max (messages `[COURT]`) | 1h |
+
+Chacun a son argent fictif (`state/`, `state-ml/`, `state-court/`) : on compare en conditions réelles.
+
 ## Garde-fous intégrés
 
 | Risque | Protection |
@@ -92,7 +102,7 @@ python -m pytest -q             # tests
 cd tradebot
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python -m pytest -q             # doit afficher 24 passed
+python -m pytest -q             # doit afficher 28 passed
 cp .env.example .env
 ```
 

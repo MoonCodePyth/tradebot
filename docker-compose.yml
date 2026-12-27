@@ -20,3 +20,13 @@ services:
       - ./logs-ml:/app/logs
       - ./data:/app/data
       - ./models:/app/models
+
+  tradebot-court:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./config-court.yaml:/app/config.yaml:ro
+      - ./state-court:/app/state
+      - ./logs-court:/app/logs
+      - ./data:/app/data

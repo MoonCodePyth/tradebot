@@ -57,6 +57,11 @@ def generate_signals(df: pd.DataFrame, params: dict) -> pd.DataFrame:
             entry &= uptrend
         out["entry"] = entry
         out["exit"] = proba < float(params["exit_proba"])
+    elif params.get("entry_mode", "cross") == "meanrev":
+        # Retour à la moyenne (trades courts) : on achète une chute brutale (RSI bas)
+        # dans une tendance de fond haussière, on revend au rebond (RSI revenu au milieu).
+        out["entry"] = (out["rsi"] < float(params["rsi_entry"])) & uptrend & valid
+        out["exit"] = (out["rsi"] > float(params["rsi_exit"])) & valid
     elif params.get("entry_mode", "cross") == "regime":
         regime = above & uptrend
         prev_regime = regime.shift(1, fill_value=False)

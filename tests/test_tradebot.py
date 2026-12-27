@@ -350,3 +350,38 @@ def test_notifier_prefix_and_commands_switch(monkeypatch):
     assert sent[-1][1]["text"] == "[ML] hello"
     assert n.poll_commands() == [] and all(m == "sendMessage" for m, _ in sent)  # ne lit jamais les commandes
     yaml.safe_load(open("config-ml.yaml", encoding="utf-8"))["strategy"]["type"] == "ml"
+
+
+# ---------- bot trades courts (retour à la moyenne) ----------
+COURT = yaml.safe_load(open("config-court.yaml", encoding="utf-8"))
+
+
+def test_meanrev_signals_and_no_future():
+    df = synthetic(n=8000, vol=0.01, freq="1h")
+    sig = generate_signals(df, COURT["strategy"])
+    assert sig["entry"].any()
+    assert (sig.loc[sig["entry"], "rsi"] < COURT["strategy"]["rsi_entry"]).all()
+    assert (sig.loc[sig["entry"], "close"] > sig.loc[sig["entry"], "ema_trend"]).all()
+    cut = generate_signals(df.iloc[:2000], COURT["strategy"])
+    pd.testing.assert_series_equal(sig["entry"].iloc[:2000], cut["entry"])
+
+
+def test_backtest_max_hold_exit():
+    risk = {**COURT["risk"], "stop_loss": None, "take_profit": None, "max_hold_bars": 5}
+    strat = {**COURT["strategy"], "rsi_exit": 101}  # jamais de sortie par signal
+    res = run_backtest(synthetic(n=8000, vol=0.01, freq="1h"), strat, risk, CFG["backtest"], "1h")
+    assert res.trades
+    for t in res.trades[:-1]:
+        assert t.reason == "duree_max" and t.exit_time - t.entry_time == pd.Timedelta(hours=5)
+
+
+def test_live_max_hold_sells(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"BTC/EUR": btc})
+    bot.risk = {**bot.risk, "max_hold_bars": 2, "stop_loss": None, "take_profit": None}
+    bot.step()
+    assert bot.broker.position("BTC/EUR")
+    bot.ex.now = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000) + 3 * 4 * 3600_000  # 3 bougies plus tard
+    bot.check_stops("BTC/EUR", bot.ex.prices["BTC/EUR"])
+    assert not bot.broker.position("BTC/EUR")
+    assert bot.broker.state.trades[-1]["reason"] == "duree_max"
