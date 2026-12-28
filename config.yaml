@@ -64,6 +64,9 @@ live:
   paper_initial_cash: 1000
 
 telegram:
+  others:                  # /status et /trades affichent aussi ces bots (état partagé via fichiers)
+    ML: others/ml
+    COURT: others/court
   daily_summary_hour_utc: 18  # résumé automatique chaque soir (18h UTC = 19h à Paris)
 
 research:

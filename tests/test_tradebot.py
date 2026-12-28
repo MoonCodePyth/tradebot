@@ -173,7 +173,8 @@ class FakeNotifier:
 
 
 def make_bot(tmp_path, data):
-    cfg = {**CFG, "mode": "paper", "symbols": list(data)}
+    cfg = {**CFG, "mode": "paper", "symbols": list(data),
+           "telegram": {**CFG.get("telegram", {}), "snapshot_dir": str(tmp_path / "snap"), "others": {}}}
     broker = PaperBroker(tmp_path / "s.json", 1000, 0.001, 0.0005)
     bot = Bot(cfg, FakeExchange(data), broker, FakeNotifier())
     bot.daily_hour_utc = -1  # pas de résumé quotidien pendant les tests
@@ -328,7 +329,8 @@ def test_live_with_ml_model(tmp_path):
     bundle = train_final(data, mc)
     assert bundle["features"] == FEATURES and 0 <= predict_last(bundle, data["A/EUR"]) <= 1
     cfg = {**CFG, "mode": "paper", "symbols": list(data), "ml": {**mc, "entry_proba": 0.0},  # 0.0 → achète forcément
-           "strategy": {**CFG["strategy"], "type": "ml"}}
+           "strategy": {**CFG["strategy"], "type": "ml"},
+           "telegram": {"snapshot_dir": str(tmp_path / "snap"), "others": {}}}
     bot = Bot(cfg, FakeExchange(data), PaperBroker(tmp_path / "s.json", 1000, 0.001, 0), FakeNotifier())
     bot.daily_hour_utc = -1
     assert bot.step()
@@ -385,3 +387,24 @@ def test_live_max_hold_sells(tmp_path):
     bot.check_stops("BTC/EUR", bot.ex.prices["BTC/EUR"])
     assert not bot.broker.position("BTC/EUR")
     assert bot.broker.state.trades[-1]["reason"] == "duree_max"
+
+
+def test_status_includes_other_bots(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    # deux "autres bots" qui écrivent leur état dans leurs propres dossiers
+    for name in ("ml", "court"):
+        other = make_bot(tmp_path / name, {"BTC/EUR": btc})
+        other.cfg["telegram"]["snapshot_dir"] = str(tmp_path / f"state-{name}")
+        other.step()
+        assert (tmp_path / f"state-{name}" / "status.txt").exists()
+    main = make_bot(tmp_path / "main", {"BTC/EUR": btc})
+    main.cfg["telegram"]["others"] = {"ML": str(tmp_path / "state-ml"), "COURT": str(tmp_path / "state-court"),
+                                      "FANTOME": str(tmp_path / "absent")}
+    main.notify.inbox = ["/status"]
+    main.step()
+    msgs = main.notify.sent[-4:]
+    assert msgs[0].startswith("📊") and msgs[1].startswith("[ML] 📊") and msgs[2].startswith("[COURT] 📊")
+    assert "aucune donnée" in msgs[3]
+    main.notify.inbox = ["/trades"]
+    main.step()
+    assert main.notify.sent[-2].startswith("[COURT]")

@@ -23,7 +23,7 @@ git reset -q --hard "$NEW"   # ne touche ni .env, ni state*/, ni data/, ni model
 mkdir -p state state-ml state-court logs logs-ml logs-court data models
 
 if docker compose build -q && docker compose run --rm --no-deps tradebot python -m pytest -q; then
-  docker compose up -d --remove-orphans
+  docker compose up -d --force-recreate --remove-orphans  # recrée : les config*.yaml modifiées sont relues
   notify "🔄 Bots mis à jour : $(git log -1 --format=%s)"
 else
   git reset -q --hard "$OLD"

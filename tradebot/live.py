@@ -182,6 +182,7 @@ class Bot:
 
         self.handle_commands()
         self.maybe_daily_summary()
+        self.write_snapshot()
 
         s = self.broker.state
         held = ", ".join(f"{sym.split('/')[0]} {p['qty']:.5g}" for sym, p in s.positions.items()) or "aucune"
@@ -250,14 +251,46 @@ class Bot:
                          f"{t['pnl']:+.2f} € ({t['reason']})")
         return "\n".join(lines)
 
+    # ---------- partage d'état entre bots ----------
+    # Chaque bot écrit son état dans state/ ; le bot principal lit celui des autres
+    # (dossiers montés en lecture seule) pour répondre à /status et /trades pour tous.
+    def write_snapshot(self) -> None:
+        d = Path(self.cfg.get("telegram", {}).get("snapshot_dir", "state"))
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            for name, text in (("status.txt", self.status_text()), ("trades.txt", self.trades_text())):
+                tmp = d / (name + ".tmp")
+                tmp.write_text(text, encoding="utf-8")
+                tmp.replace(d / name)
+        except Exception as exc:  # ne jamais bloquer le trading pour un fichier d'affichage
+            log.warning("Snapshot impossible : %s", exc)
+
+    def others_text(self, filename: str) -> list[str]:
+        out = []
+        for label, folder in (self.cfg.get("telegram", {}).get("others") or {}).items():
+            f = Path(folder) / filename
+            if not f.exists():
+                out.append(f"[{label}] ⚠️ aucune donnée (bot pas encore démarré ?)")
+                continue
+            age_min = (time.time() - f.stat().st_mtime) / 60
+            text = f.read_text(encoding="utf-8")
+            if age_min > 10:
+                text = f"⚠️ dernière mise à jour il y a {age_min:.0f} min : le bot ne répond peut-être plus\n" + text
+            out.append(f"[{label}] {text}")
+        return out
+
     def handle_commands(self) -> None:
         for cmd in self.notify.poll_commands():
             if cmd in ("/status", "/start"):
                 self.notify.send(self.status_text())
+                for text in self.others_text("status.txt"):
+                    self.notify.send(text)
             elif cmd == "/trades":
                 self.notify.send(self.trades_text())
+                for text in self.others_text("trades.txt"):
+                    self.notify.send(text)
             else:
-                self.notify.send("Commandes : /status (où j'en suis), /trades (derniers trades)")
+                self.notify.send("Commandes : /status (état des bots), /trades (derniers trades de chaque bot)")
 
     def maybe_daily_summary(self) -> None:
         now = datetime.now(timezone.utc)
