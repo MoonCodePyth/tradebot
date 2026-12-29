@@ -71,6 +71,8 @@ class Bot:
         self.last_prices: dict[str, float] = {}
         self.daily_hour_utc = int(cfg.get("telegram", {}).get("daily_summary_hour_utc", 18))
         self.last_daily: str | None = None
+        self.labels: dict = cfg.get("labels") or {}
+        self._last_fetch: dict[str, float] = {}
 
     # ---------- données ----------
     def fetch_prices(self) -> dict[str, float]:
@@ -208,7 +210,10 @@ class Bot:
         for symbol in self.symbols:
             try:  # une paire en erreur ne doit pas bloquer les autres
                 self.check_stops(symbol, prices[symbol])
-                if self.broker.state.last_candle.get(symbol, 0) < expected or symbol not in self.last_analysis:
+                due = self.broker.state.last_candle.get(symbol, 0) < expected
+                recent = time.time() - self._last_fetch.get(symbol, 0) < 300  # 5 min entre deux essais
+                if symbol not in self.last_analysis or (due and not recent):
+                    self._last_fetch[symbol] = time.time()
                     self.on_new_candle(symbol, prices)
             except Exception as exc:
                 log.exception("%s : %s", symbol, exc)
@@ -218,12 +223,16 @@ class Bot:
         self.write_snapshot()
 
         s = self.broker.state
-        held = ", ".join(f"{sym.split('/')[0]} {p['qty']:.5g}" for sym, p in s.positions.items()) or "aucune"
+        held = ", ".join(f"{self.label(sym)} {p['qty']:.5g}" for sym, p in s.positions.items()) or "aucune"
         log.info("Positions : %s | PnL réalisé %.2f | latent %.2f%s", held, s.realized_pnl,
                  self.broker.unrealized_pnl(prices),
                  f" | cash {s.cash:.2f}" if self.cfg["mode"] == "paper" else "")
         return True
 
+
+    def label(self, symbol: str) -> str:
+        """Nom lisible : 'BTC' pour BTC/EUR, 'Or' pour GC=F (section labels de la config)."""
+        return self.labels.get(symbol) or symbol.split("/")[0]
 
     # ---------- Telegram : /status, /trades, résumé quotidien ----------
     @staticmethod
@@ -242,7 +251,7 @@ class Bot:
         lines.append(f"📈 PnL réalisé : {s.realized_pnl:+.2f} € | latent : {unreal:+.2f} € | trades : {len(s.trades)}")
         lines.append("")
         for sym in self.symbols:
-            name = sym.split("/")[0]
+            name = self.label(sym)
             price = prices.get(sym)
             pos = self.broker.position(sym)
             if pos and price:
@@ -283,7 +292,7 @@ class Bot:
         lines = [f"🧾 {len(trades)} derniers trades :"]
         for t in reversed(trades):
             icon = "✅" if t["pnl"] > 0 else "❌"
-            lines.append(f"{icon} {t['symbol'].split('/')[0]} {t['entry_time'][:10]} → {t['exit_time'][:10]} | "
+            lines.append(f"{icon} {self.label(t['symbol'])} {t['entry_time'][:10]} → {t['exit_time'][:10]} | "
                          f"{t['pnl']:+.2f} € ({t['reason']})")
         return "\n".join(lines)
 

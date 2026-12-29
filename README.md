@@ -69,6 +69,8 @@ python -m tradebot ml-train      # modèle final → models/ml_model.joblib
 | `tradebot-ml` | `config-ml.yaml` | Machine learning, seuil 0.60 (messages `[ML]`) | 4h |
 | `tradebot-court` | `config-court.yaml` | Retour à la moyenne : achète une chute (RSI < 30) en tendance haussière, revend au rebond, SL -2 %, TP +3 %, 24h max ; achat et take-profit en **ordres limites** (frais maker, pas de slippage) (messages `[COURT]`) | 1h |
 
+| `tradebot-matieres` | `config-matieres.yaml` | Suivi de tendance (EMA 20/100 + tendance 200 jours) sur 9 matières premières : or, argent, cuivre, platine, WTI, Brent, gasoil, essence, gaz naturel ; prix Yahoo Finance (messages `[MATIÈRES]`) | 1 jour |
+
 Chacun a son argent fictif (`state/`, `state-ml/`, `state-court/`) : on compare en conditions réelles.
 
 ## Déploiement automatique

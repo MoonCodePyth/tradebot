@@ -25,7 +25,7 @@ notify() {
 
 echo "$(date -u +%FT%TZ) mise à jour ${OLD:0:7} → ${NEW:0:7}"
 git reset -q --hard "$NEW"   # ne touche ni .env, ni state*/, ni data/, ni models/ (ignorés par git)
-mkdir -p state state-ml state-court logs logs-ml logs-court data models
+mkdir -p state state-ml state-court state-matieres logs logs-ml logs-court logs-matieres data models
 
 if docker compose build -q && docker compose run --rm --no-deps tradebot python -m pytest -q; then
   docker compose up -d --force-recreate --remove-orphans  # recrée : les config*.yaml modifiées sont relues

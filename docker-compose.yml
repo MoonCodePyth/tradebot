@@ -8,6 +8,7 @@ services:
       - ./state:/app/state
       - ./state-ml:/app/others/ml:ro
       - ./state-court:/app/others/court:ro
+      - ./state-matieres:/app/others/matieres:ro
       - ./logs:/app/logs
       - ./data:/app/data
       - ./models:/app/models
@@ -31,4 +32,14 @@ services:
       - ./config-court.yaml:/app/config.yaml:ro
       - ./state-court:/app/state
       - ./logs-court:/app/logs
+      - ./data:/app/data
+
+  tradebot-matieres:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./config-matieres.yaml:/app/config.yaml:ro
+      - ./state-matieres:/app/state
+      - ./logs-matieres:/app/logs
       - ./data:/app/data

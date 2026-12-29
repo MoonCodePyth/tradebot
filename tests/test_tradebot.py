@@ -475,3 +475,74 @@ def test_live_paper_limit_order_fill_and_expiry(tmp_path):
     bot2.ex.now += 3 * 4 * 3600_000
     bot2.process_pending(bot2.ex.prices)
     assert not bot2.broker.state.pending and not bot2.broker.position("BTC/EUR")
+
+
+# ---------- bot matières premières (Yahoo Finance) ----------
+MAT = yaml.safe_load(open("config-matieres.yaml", encoding="utf-8"))
+
+
+class FakeYahooTicker:
+    def __init__(self, symbol):
+        self.symbol = symbol
+        idx = pd.date_range("2024-01-01", periods=10, freq="D", tz="America/New_York")
+        self.df = pd.DataFrame({"Open": range(10), "High": range(1, 11), "Low": range(10),
+                                "Close": [float(x) + 0.5 for x in range(10)], "Volume": 100}, index=idx)
+        self.fast_info = {"last_price": 42.0}
+
+    def history(self, **kw):
+        return self.df
+
+
+def fake_yfinance(monkeypatch):
+    import sys, types
+    mod = types.SimpleNamespace(Ticker=FakeYahooTicker)
+    monkeypatch.setitem(sys.modules, "yfinance", mod)
+
+
+def test_yahoo_adapter_daily_bars_and_prices(monkeypatch):
+    fake_yfinance(monkeypatch)
+    from tradebot.data import make_exchange, to_frame
+    ex = make_exchange("yahoo")
+    rows = ex.fetch_ohlcv("GC=F", "1d", since=ex.parse8601("2024-01-05"))
+    df = to_frame(rows)
+    assert len(df) == 6 and df.index[0] == pd.Timestamp("2024-01-05", tz="UTC")  # jour de cotation à 00:00 UTC
+    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
+    assert ex.fetch_tickers(["GC=F", "CL=F"])["CL=F"]["last"] == 42.0
+    assert "N'IMPORTE/QUOI" in ex.markets and ex.parse_timeframe("1d") == 86_400
+    with pytest.raises(SystemExit):
+        make_exchange("yahoo", sandbox=True)  # jamais d'ordres réels via Yahoo
+
+
+def test_tickers_without_slash_and_labels():
+    from tradebot.data import get_symbols
+    assert get_symbols(MAT)[0] == "GC=F" and len(get_symbols(MAT)) == 9
+    assert MAT["labels"]["HO=F"] == "Gasoil"
+
+
+def test_commodities_backtest_runs_on_daily_data():
+    data = {s: synthetic(n=3000, seed=i, vol=0.015, freq="D", base=50 + i, start="2010-01-01")
+            for i, s in enumerate(["GC=F", "CL=F", "NG=F"])}
+    res = run_portfolio(data, MAT["strategy"], MAT["risk"], MAT["backtest"], "1d")
+    assert res.metrics["nb_trades"] > 0
+    assert all(t.reason != "take_profit" for r in res.per_symbol.values() for t in r.trades)  # TP désactivé
+
+
+def test_live_labels_and_refetch_throttle(tmp_path):
+    gold = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"GC=F": gold})
+    bot.labels = {"GC=F": "Or"}
+    calls = {"n": 0}
+    real = bot.ex.fetch_ohlcv
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+    bot.ex.fetch_ohlcv = counting
+    bot.notify.inbox = ["/status"]
+    bot.step()
+    assert "🟢 Or : EN POSITION" in bot.notify.sent[-1]
+    n_after_first = calls["n"]
+    # marché fermé (week-end) : l'heure avance mais aucune nouvelle bougie n'arrive
+    bot.ex.now += 3 * 4 * 3600_000
+    for _ in range(5):
+        bot.step()
+    assert calls["n"] - n_after_first <= 1  # au plus un essai, pas un appel par minute

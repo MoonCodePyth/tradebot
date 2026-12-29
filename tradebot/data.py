@@ -11,6 +11,12 @@ DATA_DIR = Path("data")
 def make_exchange(name: str, sandbox: bool = False, api_key: str | None = None,
                   secret: str | None = None, password: str | None = None,
                   options: dict | None = None) -> ccxt.Exchange:
+    if name == "yahoo":  # matières premières & co via Yahoo Finance (paper trading uniquement)
+        from .yahoo import YahooExchange
+        ex = YahooExchange()
+        if sandbox:
+            ex.set_sandbox_mode(True)
+        return ex
     cls = getattr(ccxt, name)
     params = {"enableRateLimit": True, **(options or {})}
     if api_key and secret:
@@ -47,7 +53,7 @@ def download_ohlcv(exchange_name: str, symbol: str, timeframe: str, since: str,
     ex = make_exchange(exchange_name, options=options)
     ex.load_markets()
     if symbol not in ex.markets:
-        quote = symbol.split("/")[1]
+        quote = symbol.split("/")[1] if "/" in symbol else "USD"
         dispo = sorted(m for m in ex.symbols if m.endswith("/" + quote))
         raise SystemExit(f"{symbol} n'existe pas sur {exchange_name}. Paires en {quote} dispo : {dispo[:60]}")
     since_ms = ex.parse8601(since if "T" in since else since + "T00:00:00Z")
@@ -79,7 +85,7 @@ def download_ohlcv(exchange_name: str, symbol: str, timeframe: str, since: str,
 def get_symbols(cfg: dict) -> list[str]:
     """Liste des paires tradées (accepte l'ancien champ `symbol`)."""
     syms = cfg.get("symbols") or [cfg["symbol"]]
-    quotes = {s.split("/")[1] for s in syms}
+    quotes = {s.split("/")[1] if "/" in s else "USD" for s in syms}  # tickers Yahoo (GC=F) : en USD
     if len(quotes) > 1:
         raise SystemExit(f"Toutes les paires doivent avoir la même devise de cotation, trouvé : {quotes}")
     return syms
