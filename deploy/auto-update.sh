@@ -2,6 +2,10 @@
 # Auto-mise à jour des bots depuis GitHub (lancé par cron toutes les 10 min sur le serveur).
 # Nouveau commit sur main → reconstruction → tests dans le conteneur → redémarrage.
 # Si les tests échouent : retour automatique à la version précédente. Notification Telegram.
+#
+# Installation (une fois, sur le serveur) :
+#   line="*/10 * * * * flock -n /tmp/tradebot-update.lock $HOME/tradebot/deploy/auto-update.sh >> $HOME/tradebot/logs/auto-update.log 2>&1"
+#   { crontab -l 2>/dev/null | grep -v auto-update.sh || true; echo "$line"; } | crontab -
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,6 +15,7 @@ NEW=$(git rev-parse origin/main)
 [ "$OLD" = "$NEW" ] && exit 0
 
 notify() {
+  { set +x; } 2>/dev/null  # jamais de token dans les traces, même lancé avec bash -x
   local token chat
   token=$(grep '^TELEGRAM_TOKEN=' .env | cut -d= -f2- | tr -d ' ')
   chat=$(grep '^TELEGRAM_CHAT_ID=' .env | cut -d= -f2- | tr -d ' ')
