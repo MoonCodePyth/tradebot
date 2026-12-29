@@ -1,0 +1,92 @@
+# TEST : bot trades courts avec les frais et les prix de BITVAVO (marchés USDC, 0,05 % maker/taker).
+# Pour backtest uniquement (python -m tradebot -c config-court-bitvavo.yaml download / research).
+#
+# Bot TRADES COURTS : retour à la moyenne en bougies de 1h, positions de quelques heures (24h max).
+# Paper trading, argent fictif séparé (state-court/), pour comparer avec les deux autres bots.
+
+# ============================================================
+#  TRADEBOT — configuration
+#  Tout se règle ici. Aucune clé secrète dans ce fichier (→ .env)
+# ============================================================
+
+# Plateforme agréée MiCA, donc légale en France (Binance ne l'est plus depuis le 1er juillet 2026).
+# OKX : frais bas, historique complet, mode démo gratuit. Alternative : kraken (mais historique limité à 720 bougies).
+exchange: bitvavo          # agréé MiCA ; frais 0,05 % maker/taker sur les paires en USDC
+exchange_options: {}       # options ccxt avancées si besoin (ex. hostname)
+# Paires tradées, toutes dans la même devise (EUR : l'USDT n'est pas conforme MiCA).
+# Le capital est réparti à parts égales entre elles. Si une paire n'existe pas,
+# `download` affiche la liste des paires disponibles.
+symbols:
+  - BTC/USDC
+  - ETH/USDC
+  - SOL/USDC
+  - XRP/USDC
+  - ADA/USDC
+  - AVAX/USDC
+  - LINK/USDC
+  - DOGE/USDC
+  - DOT/USDC
+  - LTC/USDC
+timeframe: 1h              # bougies de 1h : décisions toutes les heures
+
+# paper   = simulation locale avec les VRAIS prix (aucune clé requise)
+# testnet = ordres réels en mode démo de l'exchange (argent fictif, clés démo)
+# live    = argent réel. À n'activer qu'après des semaines de paper/testnet.
+mode: paper
+
+strategy:
+  type: rules              # rules = règles EMA/RSI | ml = modèle de machine learning (v3)
+  fast_ema: 8
+  slow_ema: 50
+  rsi_period: 14
+  rsi_max: 80              # pas d'achat si RSI au-dessus (marché suracheté)
+  trend_ema: 200           # n'acheter que si prix > EMA 200 (0 = désactivé)
+  entry_mode: meanrev        # cross = sur le croisement exact | regime = dès que toutes les conditions sont réunies
+  rsi_entry: 30            # achat quand le RSI tombe sous 30 (chute brutale)
+  rsi_exit: 55             # revente quand il remonte au-dessus de 55 (rebond)
+
+risk:
+  position_fraction: 0.95  # part du cash engagée par trade
+  stop_loss: 0.02          # -2 % → on coupe
+  take_profit: 0.03        # +3 % → on encaisse
+  max_hold_bars: 24        # sortie forcée après 24 bougies (24h)
+  max_quote_per_trade: 100 # plafond en EUR par trade (testnet/live)
+  max_total_loss_quote: 100 # kill switch : le bot s'arrête s'il a perdu ça au total
+
+backtest:
+  initial_cash: 1000
+  fee: 0.0005               # taker Bitvavo, marchés USDC (palier de base)
+  slippage: 0.0005         # 0,05 % d'écart entre prix voulu et prix obtenu
+  execution: limit          # achat et take-profit en ordres limites (frais maker, pas de slippage)
+  fee_maker: 0.0005         # maker Bitvavo, marchés USDC (palier de base)
+  limit_offset: 0.0          # ordre d'achat posé à X % sous la clôture (0 = au prix de clôture)
+  since: "2023-11-21"
+  test_ratio: 0.3          # les 30 % les plus récents ne servent JAMAIS à optimiser
+
+optimize:
+  fast_ema: [5, 8, 12, 20]
+  slow_ema: [20, 26, 50, 100]
+  rsi_max: [65, 70, 80]
+  trend_ema: [0, 100, 200]
+  min_trades: 5
+
+live:
+  poll_seconds: 60         # vérification stop-loss / take-profit
+  history_bars: 1000       # bougies chargées à chaque analyse (EMA 200 et features précises)
+  paper_initial_cash: 1000
+
+telegram:
+  name: COURT              # messages préfixés [COURT]
+  commands: false          # /status reste géré par le bot principal
+  daily_summary_hour_utc: 18  # résumé automatique chaque soir (18h UTC = 19h à Paris)
+
+
+ml:
+  horizon_bars: 6          # le modèle prédit les 6 prochaines bougies (24h en 4h)
+  target_return: 0.01      # "hausse" = plus de +1 % sur l'horizon
+  entry_proba: 0.55        # achat si probabilité de hausse > 55 %
+  exit_proba: 0.45         # vente si elle retombe sous 45 %
+  use_trend_filter: false  # true = n'acheter qu'au-dessus de l'EMA de tendance
+  min_train_bars: 2190     # 1 an d'historique avant la 1re prédiction (walk-forward)
+  retrain_every_bars: 540  # réentraînement tous les ~90 jours (walk-forward)
+  model_path: models/ml_model.joblib
