@@ -111,7 +111,22 @@ def cmd_optimize(cfg, args):
 
 
 def cmd_research(cfg, args):
-    from .research import run_research
+    from .research import run_meanrev_research, run_research
+
+    if cfg["strategy"].get("entry_mode") == "meanrev":
+        table, best = run_meanrev_research(cfg)
+        REPORTS.mkdir(exist_ok=True)
+        table.to_csv(REPORTS / "research_court.csv")
+        pd.set_option("display.width", 250)
+        print("\n=== BOT TRADES COURTS : réglages classés par robustesse ===")
+        print(table.to_string())
+        b = table.loc[best]
+        if b["robustesse"] > 0 and b["test profit_factor"] > 1:
+            print(f"\n🏆 Réglage le plus robuste : {best} (~{b['trades/mois']} trades/mois)")
+        else:
+            print(f"\n⚖️  Aucun réglage n'est rentable de façon robuste (meilleur : {best}).")
+            print("    → le retour à la moyenne en 1h ne bat pas les frais sur ces marchés.")
+        return
 
     table, per_pair, best = run_research(cfg)
     REPORTS.mkdir(exist_ok=True)

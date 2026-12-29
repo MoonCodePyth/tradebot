@@ -56,3 +56,38 @@ def run_research(cfg: dict) -> tuple[pd.DataFrame, dict[str, pd.DataFrame], str]
 
     table = pd.DataFrame(rows).set_index("variante").sort_values("robustesse", ascending=False)
     return table, per_pair, table.index[0]
+
+
+def run_meanrev_research(cfg: dict) -> tuple[pd.DataFrame, str]:
+    """Grille de réglages pour le bot trades courts (retour à la moyenne).
+    Même règle que plus haut : on classe par robustesse (plus petit Sharpe entraînement/test)."""
+    import itertools
+
+    data = load_available(cfg, get_symbols(cfg))
+    if not data:
+        raise SystemExit("Aucune donnée. Lance d'abord : python -m tradebot -c config-court.yaml download")
+    base = dict(cfg["strategy"])
+    grid = cfg.get("research", {}).get("meanrev_grid") or {"trend_ema": [0, 50, 200], "rsi_entry": [25, 30, 35]}
+    max_warm = warmup_bars({**base, "trend_ema": max(grid["trend_ema"])})
+    train, test, cut = split_portfolio(data, cfg["backtest"]["test_ratio"], max_warm)
+    test_months = max((max(d.index[-1] for d in test.values()) - cut).days / 30.4, 1)
+
+    rows = []
+    for trend, rsi_in in itertools.product(grid["trend_ema"], grid["rsi_entry"]):
+        p = {**base, "trend_ema": trend, "rsi_entry": rsi_in}
+        run = lambda d: run_portfolio(d, p, cfg["risk"], cfg["backtest"], cfg["timeframe"]).metrics
+        m_train, m_test = run(train), run(test)
+        actuel = trend == base.get("trend_ema") and rsi_in == base.get("rsi_entry")
+        rows.append({
+            "réglage": f"EMA{trend or '-'} / RSI<{rsi_in}" + (" (actuel)" if actuel else ""),
+            "test rendement_%": m_test["rendement_%"], "test buy_and_hold_%": m_test["buy_and_hold_%"],
+            "test max_dd_%": m_test["max_drawdown_%"], "test profit_factor": m_test["profit_factor"],
+            "test win_rate_%": m_test["win_rate_%"], "trades/mois": round(m_test["nb_trades"] / test_months, 1),
+            "train sharpe": m_train["sharpe"], "test sharpe": m_test["sharpe"],
+            "robustesse": round(min(m_train["sharpe"], m_test["sharpe"]), 2),
+        })
+    table = pd.DataFrame(rows).set_index("réglage")
+    # un réglage qui ne trade presque jamais ne peut pas "gagner" le classement
+    table["_actif"] = table["trades/mois"] >= 2
+    table = table.sort_values(["_actif", "robustesse"], ascending=False).drop(columns="_actif")
+    return table, table.index[0]
