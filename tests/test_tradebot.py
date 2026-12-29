@@ -408,3 +408,16 @@ def test_status_includes_other_bots(tmp_path):
     main.notify.inbox = ["/trades"]
     main.step()
     assert main.notify.sent[-2].startswith("[COURT]")
+
+
+def test_restart_shows_analysis_without_second_order(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"BTC/EUR": btc})
+    bot.step()
+    assert bot.broker.position("BTC/EUR")
+    bot.broker.sell_all("BTC/EUR", bot.ex.prices["BTC/EUR"], "test")  # position fermée à la main
+    # redémarrage : nouveau bot, même fichier d'état, même bougie (signal d'achat toujours vrai)
+    bot2 = make_bot(tmp_path, {"BTC/EUR": btc})
+    bot2.step()
+    assert "BTC/EUR" in bot2.last_analysis       # /status est rempli tout de suite
+    assert not bot2.broker.position("BTC/EUR")   # mais aucun 2e achat sur la même bougie

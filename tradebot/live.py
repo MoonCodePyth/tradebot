@@ -130,8 +130,9 @@ class Bot:
         if df.empty:
             return
         candle_ms = int(df.index[-1].timestamp() * 1000)
-        if self.broker.state.last_candle.get(symbol, 0) >= candle_ms:
-            return  # bougie déjà traitée
+        already_done = self.broker.state.last_candle.get(symbol, 0) >= candle_ms
+        if already_done and symbol in self.last_analysis:
+            return  # bougie déjà traitée et déjà affichée
         proba = None
         if self.ml is not None:
             from .ml import predict_last
@@ -148,6 +149,9 @@ class Bot:
                  symbol, df.index[-1].strftime("%Y-%m-%d %H:%M"), sig.close, sig.ema_fast,
                  sig.ema_slow, sig.rsi, f" | proba {proba:.3f}" if proba is not None else "",
                  sig.entry, sig.exit)
+
+        if already_done:
+            return  # après un redémarrage : analyse pour /status seulement, jamais un 2e ordre
 
         price = prices[symbol]
         if self.broker.position(symbol) and sig.exit:
@@ -175,7 +179,7 @@ class Bot:
         for symbol in self.symbols:
             try:  # une paire en erreur ne doit pas bloquer les autres
                 self.check_stops(symbol, prices[symbol])
-                if self.broker.state.last_candle.get(symbol, 0) < expected:
+                if self.broker.state.last_candle.get(symbol, 0) < expected or symbol not in self.last_analysis:
                     self.on_new_candle(symbol, prices)
             except Exception as exc:
                 log.exception("%s : %s", symbol, exc)
