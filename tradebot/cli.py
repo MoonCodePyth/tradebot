@@ -202,6 +202,7 @@ def main(argv=None):
     for name in ("backtest", "optimize"):
         sp = sub.add_parser(name)
         sp.add_argument("--data", help="CSV OHLCV alternatif")
+        sp.add_argument("--short", action="store_true", help="autorise la vente à découvert (backtest)")
     sub.add_parser("research", help="compare les variantes de stratégie et de paires")
     sub.add_parser("ml-backtest", help="walk-forward : machine learning vs règles")
     sub.add_parser("ml-train", help="entraîne le modèle final pour le live")
@@ -209,6 +210,9 @@ def main(argv=None):
     lp.add_argument("--once", action="store_true", help="un seul tour de boucle (test)")
     args = p.parse_args(argv)
     cfg = load_config(args.config)
+    if getattr(args, "short", False):
+        cfg["strategy"]["allow_short"] = True
+        print("↕️  Vente à découvert autorisée pour ce backtest")
     {"download": cmd_download, "backtest": cmd_backtest,
      "optimize": cmd_optimize, "research": cmd_research,
      "ml-backtest": cmd_ml_backtest, "ml-train": cmd_ml_train, "live": cmd_live}[args.cmd](cfg, args)

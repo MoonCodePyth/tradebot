@@ -34,8 +34,10 @@ def grid_search(data: dict[str, pd.DataFrame], cfg: dict) -> tuple[pd.DataFrame,
     if not rows:
         raise RuntimeError("Aucune combinaison n'a assez de trades sur l'entraînement.")
     table = pd.DataFrame(rows).sort_values("sharpe", ascending=False).reset_index(drop=True)
-    best = {**base, **table.iloc[0][["fast_ema", "slow_ema", "rsi_max", "trend_ema"]].to_dict()}
-    best = {k: (float(v) if k == "rsi_max" else int(v)) for k, v in best.items()}
+    top = table.iloc[0]
+    # seuls les réglages de la grille sont convertis ; le reste (type, entry_mode…) est gardé tel quel
+    best = {**base, "fast_ema": int(top["fast_ema"]), "slow_ema": int(top["slow_ema"]),
+            "rsi_max": float(top["rsi_max"]), "trend_ema": int(top["trend_ema"])}
 
     verdict = {"meilleurs_params_sur_test": run(test, best),
                "params_config_sur_test": run(test, base)}

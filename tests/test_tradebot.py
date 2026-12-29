@@ -546,3 +546,42 @@ def test_live_labels_and_refetch_throttle(tmp_path):
     for _ in range(5):
         bot.step()
     assert calls["n"] - n_after_first <= 1  # au plus un essai, pas un appel par minute
+
+
+def test_optimize_keeps_text_settings():
+    from tradebot.optimize import grid_search
+    cfg = {**MAT, "optimize": {**MAT["optimize"], "fast_ema": [10, 20], "slow_ema": [50], "trend_ema": [0], "min_trades": 1}}
+    data = {s: synthetic(n=2500, seed=i, vol=0.015, freq="D", base=50, start="2010-01-01") for i, s in enumerate(["GC=F", "CL=F"])}
+    _, best, _ = grid_search(data, cfg)
+    assert best["type"] == "rules" and best["entry_mode"] == "cross" and isinstance(best["fast_ema"], int)
+
+
+def test_short_selling_profits_in_downtrend_and_is_off_by_default():
+    n = 1500
+    close = 100 * np.exp(np.linspace(0, -1.2, n) + 0.02 * np.sin(np.arange(n) / 15))  # baisse longue
+    idx = pd.date_range("2010-01-01", periods=n, freq="D", tz="UTC", name="time")
+    df = pd.DataFrame({"open": np.r_[close[0], close[:-1]], "high": close * 1.005, "low": close * 0.995,
+                       "close": close, "volume": 1.0}, index=idx)
+    strat = {**MAT["strategy"], "fast_ema": 10, "slow_ema": 30, "trend_ema": 100}
+    risk = {**MAT["risk"], "stop_loss": 0.2}
+    long_only = run_backtest(df, strat, risk, MAT["backtest"], "1d")
+    with_short = run_backtest(df, {**strat, "allow_short": True}, risk, MAT["backtest"], "1d")
+    assert all(t.side == "long" for t in long_only.trades)
+    shorts = [t for t in with_short.trades if t.side == "short"]
+    assert shorts and sum(t.pnl for t in shorts) > 0
+    assert with_short.metrics["capital_final"] > long_only.metrics["capital_final"]
+    # cohérence comptable : capital final = capital initial + somme des gains/pertes des trades
+    assert with_short.metrics["capital_final"] == pytest.approx(1000 + sum(t.pnl for t in with_short.trades), abs=0.05)
+
+
+def test_short_stop_loss_is_above_entry():
+    # hausse, début de baisse (vente à découvert), puis flambée brutale qui doit déclencher le stop
+    close = np.r_[np.linspace(100, 120, 150), np.linspace(120, 105, 30), [106, 132], np.linspace(130, 90, 60)]
+    n = len(close)
+    idx = pd.date_range("2015-01-01", periods=n, freq="D", tz="UTC", name="time")
+    df = pd.DataFrame({"open": np.r_[close[0], close[:-1]], "high": close * 1.01, "low": close * 0.99,
+                       "close": close, "volume": 1.0}, index=idx)
+    strat = {**MAT["strategy"], "fast_ema": 5, "slow_ema": 20, "trend_ema": 0, "allow_short": True}
+    res = run_backtest(df, strat, {**MAT["risk"], "stop_loss": 0.05}, MAT["backtest"], "1d")
+    stops = [t for t in res.trades if t.side == "short" and t.reason == "stop_loss"]
+    assert stops and all(t.exit_price > t.entry_price for t in stops)

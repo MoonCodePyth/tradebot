@@ -25,6 +25,7 @@ class Trade:
     qty: float
     pnl: float
     reason: str
+    side: str = "long"
 
 
 @dataclass
@@ -70,10 +71,14 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
 
     o, h, l, c = (sig[k].to_numpy() for k in ("open", "high", "low", "close"))
     entry, exit_ = sig["entry"].to_numpy(), sig["exit"].to_numpy()
+    no_short = np.zeros(len(sig), dtype=bool)
+    s_entry = sig["short_entry"].to_numpy(dtype=bool) if "short_entry" in sig else no_short
+    s_exit = sig["short_exit"].to_numpy(dtype=bool) if "short_exit" in sig else no_short
     idx = sig.index
     n = len(sig)
 
     cash, qty = initial, 0.0
+    side = 0  # 1 = achat, -1 = vente à découvert, 0 = pas de position
     entry_px = entry_cost = 0.0
     entry_time = None
     entry_i = 0
@@ -84,12 +89,18 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
         equity[0] = cash
 
     def close(i: int, raw_px: float, reason: str, maker: bool = False) -> None:
-        nonlocal cash, qty
-        px = raw_px if maker else raw_px * (1 - slip)
-        proceeds = qty * px * (1 - (fee_maker if maker else fee))
+        nonlocal cash, qty, side
+        f = fee_maker if maker else fee
+        if side == 1:
+            px = raw_px if maker else raw_px * (1 - slip)
+            proceeds = qty * px * (1 - f)
+        else:  # rachat d'une vente à découvert : on récupère la mise + (prix de vente - prix de rachat)
+            px = raw_px if maker else raw_px * (1 + slip)
+            proceeds = qty * (2 * entry_px - px * (1 + f))
         cash += proceeds
-        trades.append(Trade(symbol, entry_time, entry_px, idx[i], px, qty, proceeds - entry_cost, reason))
-        qty = 0.0
+        trades.append(Trade(symbol, entry_time, entry_px, idx[i], px, qty, proceeds - entry_cost, reason,
+                            "long" if side == 1 else "short"))
+        qty, side = 0.0, 0
 
     for i in range(1, n):
         # 1) exécution du signal de la bougie précédente, à l'ouverture
@@ -107,20 +118,32 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
                 cash -= entry_cost
                 entry_time = idx[i]
                 entry_i = i
-        elif qty > 0 and exit_[i - 1]:
+                side = 1
+        elif qty == 0 and s_entry[i - 1]:  # vente à découvert, toujours au marché
+            entry_px = o[i] * (1 - slip)
+            entry_cost = cash * frac
+            qty = entry_cost / (entry_px * (1 + fee))
+            cash -= entry_cost
+            entry_time, entry_i, side = idx[i], i, -1
+        elif qty > 0 and ((side == 1 and exit_[i - 1]) or (side == -1 and s_exit[i - 1])):
             close(i, o[i], "signal")
         elif qty > 0 and max_hold and i - entry_i >= max_hold:
             close(i, o[i], "duree_max")
 
         # 2) stop-loss / take-profit pendant la bougie (stop testé en premier = prudent)
-        if qty > 0:
+        if qty > 0 and side == 1:
             if sl_pct and l[i] <= entry_px * (1 - sl_pct):
                 close(i, min(o[i], entry_px * (1 - sl_pct)), "stop_loss")
             elif tp_pct and h[i] >= entry_px * (1 + tp_pct):
                 close(i, max(o[i], entry_px * (1 + tp_pct)), "take_profit", maker=limit_mode)
+        elif qty > 0 and side == -1:  # vente à découvert : le stop est AU-DESSUS du prix de vente
+            if sl_pct and h[i] >= entry_px * (1 + sl_pct):
+                close(i, max(o[i], entry_px * (1 + sl_pct)), "stop_loss")
+            elif tp_pct and l[i] <= entry_px * (1 - tp_pct):
+                close(i, min(o[i], entry_px * (1 - tp_pct)), "take_profit")
 
         in_pos[i] = qty > 0
-        equity[i] = cash + qty * c[i]
+        equity[i] = cash + (qty * c[i] if side == 1 else qty * (2 * entry_px - c[i]) if side == -1 else 0.0)
 
     if qty > 0:  # on solde la position ouverte en fin de données
         close(n - 1, c[-1], "end_of_data")

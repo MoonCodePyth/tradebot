@@ -49,6 +49,14 @@ def generate_signals(df: pd.DataFrame, params: dict) -> pd.DataFrame:
         uptrend = pd.Series(True, index=out.index)
 
     rsi_ok = out["rsi"] < float(params["rsi_max"])
+    # Vente à découvert (allow_short) : symétrique de l'achat, en tendance de fond baissière.
+    if params.get("allow_short") and params.get("type", "rules") == "rules":
+        downtrend = (out["close"] < out["ema_trend"]) if trend > 0 else pd.Series(True, index=out.index)
+        out["short_entry"] = cross_down & downtrend & valid
+        out["short_exit"] = cross_up & valid
+    else:
+        out["short_entry"] = False
+        out["short_exit"] = False
     if params.get("type") == "ml":
         # La colonne ml_proba est ajoutée en amont (walk-forward en backtest, modèle en live).
         proba = out["ml_proba"] if "ml_proba" in out else pd.Series(np.nan, index=out.index)
