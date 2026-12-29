@@ -64,7 +64,9 @@ class BaseBroker:
     # ---------- lecture ----------
     def position(self, symbol: str) -> Position | None:
         p = self.state.positions.get(symbol)
-        return Position(**p) if p else None
+        if not p:
+            return None
+        return Position(p["qty"], p["entry_price"], p["entry_time"], p["entry_cost"])  # champs en plus (MT5) ignorés
 
     def open_symbols(self) -> list[str]:
         return list(self.state.positions)

@@ -585,3 +585,92 @@ def test_short_stop_loss_is_above_entry():
     res = run_backtest(df, strat, {**MAT["risk"], "stop_loss": 0.05}, MAT["backtest"], "1d")
     stops = [t for t in res.trades if t.side == "short" and t.reason == "stop_loss"]
     assert stops and all(t.exit_price > t.entry_price for t in stops)
+
+
+# ---------- MetaTrader 5 (avec un faux module MT5 : les tests tournent sans Windows) ----------
+class FakeMT5:
+    ACCOUNT_TRADE_MODE_DEMO, ACCOUNT_TRADE_MODE_REAL = 0, 2
+    TRADE_ACTION_DEAL, ORDER_TYPE_BUY, ORDER_TYPE_SELL = 1, 0, 1
+    ORDER_TIME_GTC, ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 0, 1, 2
+    TRADE_RETCODE_DONE = 10009
+    TIMEFRAME_D1, TIMEFRAME_H4, TIMEFRAME_H1 = 16408, 16388, 16385
+
+    def __init__(self, trade_mode=0):
+        from types import SimpleNamespace as NS
+        self.NS = NS
+        self.acc = NS(login=123, trade_mode=trade_mode, balance=10000.0, equity=10000.0,
+                      margin_free=9000.0, currency="EUR", server="MetaQuotes-Demo")
+        self.requests, self.open = [], {}
+        self.next_ticket = 1000
+
+    def initialize(self, **kw): return True
+    def shutdown(self): pass
+    def last_error(self): return (0, "ok")
+    def account_info(self): return self.acc
+    def symbol_select(self, s, on): return True
+    def symbol_info(self, s):
+        return self.NS(volume_min=0.01, volume_step=0.01, volume_max=100, trade_contract_size=100,
+                       digits=2, filling_mode=2)
+    def symbol_info_tick(self, s): return self.NS(bid=3999.0, ask=4000.0)
+    def copy_rates_range(self, s, tf, a, b):
+        return [{"time": 1_700_000_000 + i * 86400, "open": 1.0, "high": 2.0, "low": 0.5,
+                 "close": 1.5, "tick_volume": 10} for i in range(5)]
+    def order_send(self, req):
+        self.requests.append(req)
+        if req["type"] == self.ORDER_TYPE_BUY:
+            self.next_ticket += 1
+            self.open[self.next_ticket] = self.NS(ticket=self.next_ticket, volume=req["volume"], magic=req["magic"])
+            return self.NS(retcode=10009, price=req["price"], order=self.next_ticket, comment="done")
+        self.open.pop(req["position"], None)
+        return self.NS(retcode=10009, price=req["price"], order=0, comment="done")
+    def positions_get(self, symbol=None, ticket=None):
+        vals = list(self.open.values())
+        return [p for p in vals if ticket is None or p.ticket == ticket]
+    def history_deals_get(self, position=None): return [self.NS(profit=-12.5, commission=-0.5, swap=0.0)]
+
+
+MT5CFG = yaml.safe_load(open("config-mt5.yaml", encoding="utf-8"))
+
+
+def test_mt5_refuses_real_account(monkeypatch):
+    from tradebot.mt5 import connect
+    monkeypatch.delenv("I_UNDERSTAND_REAL_MONEY", raising=False)
+    with pytest.raises(SystemExit, match="RÉEL"):
+        connect(FakeMT5(trade_mode=FakeMT5.ACCOUNT_TRADE_MODE_REAL))
+    mt5, acc = connect(FakeMT5())
+    assert acc.login == 123
+
+
+def test_mt5_broker_order_with_broker_stop_and_magic(tmp_path):
+    from tradebot.mt5 import MAGIC, MT5Broker
+    fake = FakeMT5()
+    b = MT5Broker(fake, MT5CFG, tmp_path / "s.json")
+    o = b.buy("XAUUSD", 0, 0)
+    req = fake.requests[-1]
+    assert req["volume"] == 0.01 and req["magic"] == MAGIC and req["type_filling"] == fake.ORDER_FILLING_IOC
+    assert req["sl"] == pytest.approx(4000.0 * 0.9)          # stop-loss envoyé au courtier
+    pos = b.state.positions["XAUUSD"]
+    assert pos["qty"] == pytest.approx(1.0) and pos["ticket"] == o["ticket"]   # 0,01 lot = 1 once
+    t = b.sell_all("XAUUSD", 3990, "signal")
+    close = fake.requests[-1]
+    assert close["type"] == fake.ORDER_TYPE_SELL and close["position"] == o["ticket"]
+    assert t["pnl"] == pytest.approx(-13.0)                   # P&L réel du courtier (profit + commission)
+
+
+def test_mt5_sync_detects_broker_stop(tmp_path):
+    from tradebot.mt5 import MT5Broker
+    fake = FakeMT5()
+    b = MT5Broker(fake, MT5CFG, tmp_path / "s.json")
+    o = b.buy("XAGUSD", 0, 0)
+    fake.open.pop(o["ticket"])                                 # le stop-loss a été touché chez le courtier
+    assert b.sync() == ["XAGUSD"] and not b.state.positions
+    assert b.state.trades[-1]["reason"] == "stop_loss_courtier"
+
+
+def test_mt5_exchange_rates_and_prices():
+    from tradebot.data import to_frame
+    from tradebot.mt5 import MT5Exchange
+    ex = MT5Exchange(FakeMT5())
+    df = to_frame(ex.fetch_ohlcv("XAUUSD", "1d", limit=5))
+    assert len(df) == 5 and df["close"].iloc[0] == 1.5
+    assert ex.fetch_ticker("XAUUSD")["last"] == pytest.approx(3999.5)

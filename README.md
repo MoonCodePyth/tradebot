@@ -73,6 +73,17 @@ python -m tradebot ml-train      # modèle final → models/ml_model.joblib
 
 Chacun a son argent fictif (`state/`, `state-ml/`, `state-court/`) : on compare en conditions réelles.
 
+## MetaTrader 5 (PC Windows)
+
+`config-mt5.yaml` envoie les ordres de la stratégie journalière (or, argent) sur un compte MT5.
+Le terminal MetaTrader 5 **Windows** doit être ouvert et connecté ; le bot tourne dans le Python
+Windows (`pip install -r requirements.txt MetaTrader5`).
+
+- compte **démo** obligatoire (refus d'un compte réel sans `I_UNDERSTAND_REAL_MONEY=yes`) ;
+- taille fixe (0,01 lot par défaut), stop-loss transmis au courtier avec chaque ordre ;
+- le bot ne touche qu'à ses propres positions (numéro « magic ») ;
+- `python -m tradebot -c config-mt5.yaml mt5-test` : ouvre et referme 0,01 lot pour vérifier la connexion.
+
 ## Déploiement automatique
 
 Sur le serveur, `deploy/auto-update.sh` tourne toutes les 10 minutes (cron). À chaque nouveau commit

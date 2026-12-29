@@ -188,6 +188,11 @@ def cmd_ml_train(cfg, args):
           f"jusqu'au {bundle['trained_until'][:10]} → {ml_cfg(cfg)['model_path']}")
 
 
+def cmd_mt5_test(cfg, args):
+    from .mt5 import smoke_test
+    smoke_test(cfg)
+
+
 def cmd_live(cfg, args):
     from .live import run_live
     run_live(cfg, once=args.once)
@@ -206,6 +211,7 @@ def main(argv=None):
     sub.add_parser("research", help="compare les variantes de stratégie et de paires")
     sub.add_parser("ml-backtest", help="walk-forward : machine learning vs règles")
     sub.add_parser("ml-train", help="entraîne le modèle final pour le live")
+    sub.add_parser("mt5-test", help="vérifie la connexion MT5 (ouvre et referme 0,01 lot)")
     lp = sub.add_parser("live", help="lance le bot (mode défini dans config.yaml)")
     lp.add_argument("--once", action="store_true", help="un seul tour de boucle (test)")
     args = p.parse_args(argv)
@@ -215,7 +221,8 @@ def main(argv=None):
         print("↕️  Vente à découvert autorisée pour ce backtest")
     {"download": cmd_download, "backtest": cmd_backtest,
      "optimize": cmd_optimize, "research": cmd_research,
-     "ml-backtest": cmd_ml_backtest, "ml-train": cmd_ml_train, "live": cmd_live}[args.cmd](cfg, args)
+     "ml-backtest": cmd_ml_backtest, "ml-train": cmd_ml_train,
+     "mt5-test": cmd_mt5_test, "live": cmd_live}[args.cmd](cfg, args)
 
 
 if __name__ == "__main__":

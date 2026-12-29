@@ -30,6 +30,12 @@ def setup_logging() -> None:
 def build_broker(cfg: dict):
     mode, symbols = cfg["mode"], get_symbols(cfg)
     opts = cfg.get("exchange_options")
+    if cfg["exchange"] == "mt5":  # compte MetaTrader 5 (Windows) : démo par défaut, réel verrouillé
+        from .mt5 import MT5Broker, MT5Exchange, connect
+        mt5, acc = connect()
+        log.info("MT5 : compte %s (%s), solde %.2f %s", acc.login,
+                 "démo" if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "RÉEL", acc.balance, acc.currency)
+        return MT5Exchange(mt5), MT5Broker(mt5, cfg, Path("state/mt5_state.json"))
     if mode == "paper":
         ex = make_exchange(cfg["exchange"], options=opts)
         broker = PaperBroker(Path("state/paper_state.json"), cfg["live"]["paper_initial_cash"],
@@ -56,7 +62,7 @@ class Bot:
         self.tf_ms = exchange.parse_timeframe(self.tf) * 1000
         self.risk = cfg["risk"]
         self.limit_mode = cfg["backtest"].get("execution", "market") == "limit"
-        if self.limit_mode and cfg["mode"] != "paper":
+        if self.limit_mode and (cfg["mode"] != "paper" or cfg["exchange"] == "mt5"):
             raise SystemExit("execution: limit n'est disponible qu'en mode paper pour l'instant.")
         self.ml = None
         self.params = dict(cfg["strategy"])
@@ -206,6 +212,9 @@ class Bot:
             return False
 
         self.process_pending(prices)
+        if hasattr(self.broker, "sync"):  # MT5 : stop-loss touché côté courtier pendant que le bot dormait
+            for sym in self.broker.sync():
+                self.notify.send(f"🔻 STOP-LOSS (courtier) {self.label(sym)} : position fermée par MT5")
         expected = self.last_closed_open_ms()
         for symbol in self.symbols:
             try:  # une paire en erreur ne doit pas bloquer les autres
