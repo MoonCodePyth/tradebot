@@ -52,10 +52,10 @@ risk:
 
 backtest:
   initial_cash: 1000
-  fee: 0.001               # 0,1 % par ordre (ordre de grandeur OKX/Kraken, vérifie ta grille)
+  fee: 0.002              # frais taker réels OKX, palier « Utilisateur régulier » (0,20 %)
   slippage: 0.0005         # 0,05 % d'écart entre prix voulu et prix obtenu
   execution: limit          # achat et take-profit en ordres limites (frais maker, pas de slippage)
-  fee_maker: 0.0008          # frais maker OKX (à vérifier sur ta grille de frais)
+  fee_maker: 0.001          # frais maker réels OKX, palier « Utilisateur régulier » (0,10 %)
   limit_offset: 0.0          # ordre d'achat posé à X % sous la clôture (0 = au prix de clôture)
   since: "2023-11-21"
   test_ratio: 0.3          # les 30 % les plus récents ne servent JAMAIS à optimiser

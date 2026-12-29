@@ -46,7 +46,7 @@ risk:
 
 backtest:
   initial_cash: 1000
-  fee: 0.001               # 0,1 % par ordre (ordre de grandeur OKX/Kraken, vérifie ta grille)
+  fee: 0.002              # frais taker réels OKX, palier « Utilisateur régulier » (0,20 %)
   slippage: 0.0005         # 0,05 % d'écart entre prix voulu et prix obtenu
   since: "2023-11-21"
   test_ratio: 0.3          # les 30 % les plus récents ne servent JAMAIS à optimiser
