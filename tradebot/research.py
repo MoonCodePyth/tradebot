@@ -73,13 +73,16 @@ def run_meanrev_research(cfg: dict) -> tuple[pd.DataFrame, str]:
     test_months = max((max(d.index[-1] for d in test.values()) - cut).days / 30.4, 1)
 
     rows = []
-    for trend, rsi_in in itertools.product(grid["trend_ema"], grid["rsi_entry"]):
+    cur_exec = cfg["backtest"].get("execution", "market")
+    for execution, trend, rsi_in in itertools.product(("market", "limit"), grid["trend_ema"], grid["rsi_entry"]):
         p = {**base, "trend_ema": trend, "rsi_entry": rsi_in}
-        run = lambda d: run_portfolio(d, p, cfg["risk"], cfg["backtest"], cfg["timeframe"]).metrics
+        bt = {**cfg["backtest"], "execution": execution}
+        run = lambda d: run_portfolio(d, p, cfg["risk"], bt, cfg["timeframe"]).metrics
         m_train, m_test = run(train), run(test)
-        actuel = trend == base.get("trend_ema") and rsi_in == base.get("rsi_entry")
+        actuel = trend == base.get("trend_ema") and rsi_in == base.get("rsi_entry") and execution == cur_exec
         rows.append({
-            "réglage": f"EMA{trend or '-'} / RSI<{rsi_in}" + (" (actuel)" if actuel else ""),
+            "réglage": f"{'LIMITE' if execution == 'limit' else 'marché'} EMA{trend or '-'} / RSI<{rsi_in}"
+                       + (" (actuel)" if actuel else ""),
             "test rendement_%": m_test["rendement_%"], "test buy_and_hold_%": m_test["buy_and_hold_%"],
             "test max_dd_%": m_test["max_drawdown_%"], "test profit_factor": m_test["profit_factor"],
             "test win_rate_%": m_test["win_rate_%"], "trades/mois": round(m_test["nb_trades"] / test_months, 1),

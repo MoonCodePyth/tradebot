@@ -28,6 +28,7 @@ class BotState:
     realized_pnl: float = 0.0
     halted: bool = False
     last_candle: dict = field(default_factory=dict)     # symbole -> dernière bougie traitée
+    pending: dict = field(default_factory=dict)         # symbole -> ordre limite d'achat en attente
     trades: list = field(default_factory=list)
 
 
@@ -100,9 +101,11 @@ class BaseBroker:
 class PaperBroker(BaseBroker):
     """Simulation locale : vrais prix, faux argent, frais et slippage simulés."""
 
-    def __init__(self, state_path: Path, initial_cash: float, fee: float, slippage: float):
+    def __init__(self, state_path: Path, initial_cash: float, fee: float, slippage: float,
+                 fee_maker: float | None = None):
         super().__init__(state_path)
         self.fee, self.slip = fee, slippage
+        self.fee_maker = fee if fee_maker is None else fee_maker
         if not self.state_path.exists():
             self.state.cash = initial_cash
             self.save()
@@ -110,17 +113,18 @@ class PaperBroker(BaseBroker):
     def available_quote(self) -> float:
         return self.state.cash
 
-    def buy(self, symbol: str, budget: float, price: float) -> dict:
+    def buy(self, symbol: str, budget: float, price: float, maker: bool = False) -> dict:
+        """maker=True : ordre limite exécuté à `price` (frais maker, pas de slippage)."""
         budget = min(budget, self.state.cash)
-        px = price * (1 + self.slip)
-        qty = budget / (px * (1 + self.fee))
+        px = price if maker else price * (1 + self.slip)
+        qty = budget / (px * (1 + (self.fee_maker if maker else self.fee)))
         self.state.cash -= budget
         self._record_entry(symbol, qty, px, budget)
         return {"side": "buy", "symbol": symbol, "qty": qty, "price": px, "cost": budget}
 
-    def sell_all(self, symbol: str, price: float, reason: str) -> dict:
-        px = price * (1 - self.slip)
-        proceeds = self.state.positions[symbol]["qty"] * px * (1 - self.fee)
+    def sell_all(self, symbol: str, price: float, reason: str, maker: bool = False) -> dict:
+        px = price if maker else price * (1 - self.slip)
+        proceeds = self.state.positions[symbol]["qty"] * px * (1 - (self.fee_maker if maker else self.fee))
         self.state.cash += proceeds
         return self._record_exit(symbol, px, proceeds, reason)
 
@@ -157,7 +161,7 @@ class ExchangeBroker(BaseBroker):
         self._record_entry(symbol, filled, avg, cost)
         return order
 
-    def sell_all(self, symbol: str, price: float, reason: str) -> dict:
+    def sell_all(self, symbol: str, price: float, reason: str, maker: bool = False) -> dict:
         base = symbol.split("/")[0]
         free_base = float(self.ex.fetch_balance()["free"].get(base, 0.0))
         qty = self.state.positions[symbol]["qty"]

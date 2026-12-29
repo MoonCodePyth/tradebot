@@ -67,7 +67,7 @@ python -m tradebot ml-train      # modèle final → models/ml_model.joblib
 |---|---|---|---|
 | `tradebot` | `config.yaml` | Règles : croisement EMA + filtre de tendance (bot principal, commandes Telegram) | 4h |
 | `tradebot-ml` | `config-ml.yaml` | Machine learning, seuil 0.60 (messages `[ML]`) | 4h |
-| `tradebot-court` | `config-court.yaml` | Retour à la moyenne : achète une chute (RSI < 30) en tendance haussière, revend au rebond, SL -2 %, TP +3 %, 24h max (messages `[COURT]`) | 1h |
+| `tradebot-court` | `config-court.yaml` | Retour à la moyenne : achète une chute (RSI < 30) en tendance haussière, revend au rebond, SL -2 %, TP +3 %, 24h max ; achat et take-profit en **ordres limites** (frais maker, pas de slippage) (messages `[COURT]`) | 1h |
 
 Chacun a son argent fictif (`state/`, `state-ml/`, `state-court/`) : on compare en conditions réelles.
 

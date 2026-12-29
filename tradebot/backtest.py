@@ -56,6 +56,13 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
                  timeframe: str = "1h", symbol: str = "") -> BacktestResult:
     sig = generate_signals(df, strat)
     fee, slip = float(bt["fee"]), float(bt["slippage"])
+    # Exécution "limit" : achat par ordre limite au prix de clôture du signal (frais maker,
+    # pas de slippage, exécuté seulement si le prix y revient dans la bougie suivante, sinon
+    # annulé) et take-profit posé à l'avance en ordre limite. Stop-loss, sortie sur signal et
+    # durée max restent au marché (frais taker + slippage) : on veut être sûr de sortir.
+    limit_mode = bt.get("execution", "market") == "limit"
+    fee_maker = float(bt.get("fee_maker", fee))
+    limit_offset = float(bt.get("limit_offset", 0.0))
     frac = float(risk["position_fraction"])
     sl_pct, tp_pct = risk.get("stop_loss"), risk.get("take_profit")
     max_hold = int(risk.get("max_hold_bars") or 0)  # 0 = pas de durée maximale
@@ -76,10 +83,10 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
     if n:
         equity[0] = cash
 
-    def close(i: int, raw_px: float, reason: str) -> None:
+    def close(i: int, raw_px: float, reason: str, maker: bool = False) -> None:
         nonlocal cash, qty
-        px = raw_px * (1 - slip)
-        proceeds = qty * px * (1 - fee)
+        px = raw_px if maker else raw_px * (1 - slip)
+        proceeds = qty * px * (1 - (fee_maker if maker else fee))
         cash += proceeds
         trades.append(Trade(symbol, entry_time, entry_px, idx[i], px, qty, proceeds - entry_cost, reason))
         qty = 0.0
@@ -87,12 +94,19 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
     for i in range(1, n):
         # 1) exécution du signal de la bougie précédente, à l'ouverture
         if qty == 0 and entry[i - 1]:
-            entry_px = o[i] * (1 + slip)
-            entry_cost = cash * frac
-            qty = entry_cost / (entry_px * (1 + fee))
-            cash -= entry_cost
-            entry_time = idx[i]
-            entry_i = i
+            if limit_mode:
+                limit = c[i - 1] * (1 - limit_offset)
+                filled = l[i] <= limit                 # le prix est-il revenu à notre ordre ?
+                px, f = min(o[i], limit), fee_maker
+            else:
+                filled, px, f = True, o[i] * (1 + slip), fee
+            if filled:
+                entry_px = px
+                entry_cost = cash * frac
+                qty = entry_cost / (entry_px * (1 + f))
+                cash -= entry_cost
+                entry_time = idx[i]
+                entry_i = i
         elif qty > 0 and exit_[i - 1]:
             close(i, o[i], "signal")
         elif qty > 0 and max_hold and i - entry_i >= max_hold:
@@ -103,7 +117,7 @@ def run_backtest(df: pd.DataFrame, strat: dict, risk: dict, bt: dict,
             if sl_pct and l[i] <= entry_px * (1 - sl_pct):
                 close(i, min(o[i], entry_px * (1 - sl_pct)), "stop_loss")
             elif tp_pct and h[i] >= entry_px * (1 + tp_pct):
-                close(i, max(o[i], entry_px * (1 + tp_pct)), "take_profit")
+                close(i, max(o[i], entry_px * (1 + tp_pct)), "take_profit", maker=limit_mode)
 
         in_pos[i] = qty > 0
         equity[i] = cash + qty * c[i]

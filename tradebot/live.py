@@ -33,7 +33,8 @@ def build_broker(cfg: dict):
     if mode == "paper":
         ex = make_exchange(cfg["exchange"], options=opts)
         broker = PaperBroker(Path("state/paper_state.json"), cfg["live"]["paper_initial_cash"],
-                             cfg["backtest"]["fee"], cfg["backtest"]["slippage"])
+                             cfg["backtest"]["fee"], cfg["backtest"]["slippage"],
+                             cfg["backtest"].get("fee_maker"))
         return ex, broker
     if mode in ("testnet", "live"):
         if mode == "live" and os.getenv("I_UNDERSTAND_REAL_MONEY") != "yes":
@@ -54,6 +55,9 @@ class Bot:
         self.tf = cfg["timeframe"]
         self.tf_ms = exchange.parse_timeframe(self.tf) * 1000
         self.risk = cfg["risk"]
+        self.limit_mode = cfg["backtest"].get("execution", "market") == "limit"
+        if self.limit_mode and cfg["mode"] != "paper":
+            raise SystemExit("execution: limit n'est disponible qu'en mode paper pour l'instant.")
         self.ml = None
         self.params = dict(cfg["strategy"])
         if self.params.get("type") == "ml":
@@ -108,13 +112,31 @@ class Bot:
             t = self.broker.sell_all(symbol, price, "stop_loss")
             self.notify.send(f"🔻 STOP-LOSS {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
         elif self.risk.get("take_profit") and price >= pos.entry_price * (1 + self.risk["take_profit"]):
-            t = self.broker.sell_all(symbol, price, "take_profit")
+            if self.limit_mode:  # take-profit posé à l'avance en ordre limite : exécuté à son prix, frais maker
+                price = pos.entry_price * (1 + self.risk["take_profit"])
+            t = self.broker.sell_all(symbol, price, "take_profit", maker=self.limit_mode)
             self.notify.send(f"🎯 TAKE-PROFIT {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
         elif self.risk.get("max_hold_bars"):
             held_ms = self.ex.milliseconds() - datetime.fromisoformat(pos.entry_time).timestamp() * 1000
             if held_ms >= self.risk["max_hold_bars"] * self.tf_ms:
                 t = self.broker.sell_all(symbol, price, "duree_max")
                 self.notify.send(f"⏱️ DURÉE MAX {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
+
+    def process_pending(self, prices: dict[str, float]) -> None:
+        """Ordres limites d'achat : exécutés si le prix revient au niveau voulu, sinon annulés
+        à la fin de la bougie suivante (comme dans le backtest)."""
+        now = self.ex.milliseconds()
+        for symbol, o in list(self.broker.state.pending.items()):
+            price = prices.get(symbol)
+            if price is not None and price <= o["limit"] and not self.broker.position(symbol):
+                self.broker.buy(symbol, o["budget"], o["limit"], maker=True)
+                self.notify.send(f"📥 ACHAT (limite) {symbol} @ {o['limit']:.4f} | budget {o['budget']:.2f}")
+            elif now < o["expires_ms"]:
+                continue
+            else:
+                log.info("%s | ordre limite à %.4f annulé (prix pas revenu)", symbol, o["limit"])
+            self.broker.state.pending.pop(symbol, None)
+            self.broker.save()
 
     # ---------- stratégie ----------
     def entry_budget(self, prices: dict[str, float]) -> float:
@@ -159,8 +181,14 @@ class Bot:
             self.notify.send(f"📤 VENTE {symbol} @ {price:.4f} | PnL {t['pnl']:.2f}")
         elif not self.broker.position(symbol) and sig.entry:
             budget = self.entry_budget(prices)
-            self.broker.buy(symbol, budget, price)
-            self.notify.send(f"📥 ACHAT {symbol} @ {price:.4f} | budget {budget:.2f}")
+            if self.limit_mode:
+                limit = float(sig.close) * (1 - float(self.cfg["backtest"].get("limit_offset", 0.0)))
+                self.broker.state.pending[symbol] = {"limit": limit, "budget": budget,
+                                                     "expires_ms": candle_ms + 2 * self.tf_ms}
+                log.info("%s | ordre limite d'achat posé à %.4f (budget %.2f)", symbol, limit, budget)
+            else:
+                self.broker.buy(symbol, budget, price)
+                self.notify.send(f"📥 ACHAT {symbol} @ {price:.4f} | budget {budget:.2f}")
 
         self.broker.state.last_candle[symbol] = candle_ms
         self.broker.save()
@@ -175,6 +203,7 @@ class Bot:
         if self.check_kill_switch(prices):
             return False
 
+        self.process_pending(prices)
         expected = self.last_closed_open_ms()
         for symbol in self.symbols:
             try:  # une paire en erreur ne doit pas bloquer les autres
@@ -219,6 +248,9 @@ class Bot:
             if pos and price:
                 pnl_pct = (price / pos.entry_price - 1) * 100
                 lines.append(f"🟢 {name} : EN POSITION | achat {self._fmt(pos.entry_price)} → {self._fmt(price)} ({pnl_pct:+.2f} %)")
+                continue
+            if sym in s.pending:
+                lines.append(f"🧷 {name} : ordre limite d'achat en attente à {self._fmt(s.pending[sym]['limit'])}")
                 continue
             a = self.last_analysis.get(sym)
             if not a:

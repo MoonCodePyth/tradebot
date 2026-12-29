@@ -421,3 +421,57 @@ def test_restart_shows_analysis_without_second_order(tmp_path):
     bot2.step()
     assert "BTC/EUR" in bot2.last_analysis       # /status est rempli tout de suite
     assert not bot2.broker.position("BTC/EUR")   # mais aucun 2e achat sur la même bougie
+
+
+# ---------- ordres limites (bot trades courts) ----------
+def _bars(rows):
+    idx = pd.date_range("2025-01-01", periods=len(rows), freq="1h", tz="UTC", name="time")
+    return pd.DataFrame(rows, columns=["open", "high", "low", "close"], index=idx).assign(volume=1.0)
+
+
+def test_backtest_limit_entry_fills_only_if_price_comes_back(monkeypatch):
+    import tradebot.backtest as bt_mod
+    # signal d'achat sur la bougie 0 (clôture 100), aucun autre signal
+    def fake_signals(df, strat):
+        out = df.copy()
+        out["entry"] = [True] + [False] * (len(df) - 1)
+        out["exit"] = False
+        return out
+    monkeypatch.setattr(bt_mod, "generate_signals", fake_signals)
+    risk = {"position_fraction": 1.0, "stop_loss": None, "take_profit": 0.03}
+    bt = {"initial_cash": 1000, "fee": 0.001, "slippage": 0.0005, "execution": "limit", "fee_maker": 0.0008}
+    # cas 1 : la bougie suivante redescend à 100 → exécuté à 100, puis TP à 103 en limite
+    filled = bt_mod.run_backtest(_bars([[99, 101, 99, 100], [101, 102, 99.5, 101], [102, 104, 101, 103]]),
+                                 {}, risk, bt, "1h")
+    t = filled.trades[0]
+    assert t.entry_price == 100 and t.reason == "take_profit" and t.exit_price == pytest.approx(103)
+    assert t.pnl == pytest.approx(1000 / (100 * 1.0008) * 103 * (1 - 0.0008) - 1000)
+    # cas 2 : le prix ne revient jamais à 100 → ordre annulé, aucun trade
+    missed = bt_mod.run_backtest(_bars([[99, 101, 99, 100], [101, 103, 100.5, 102], [102, 104, 101, 103]]),
+                                 {}, risk, bt, "1h")
+    assert missed.trades == []
+
+
+def test_live_paper_limit_order_fill_and_expiry(tmp_path):
+    btc = cut_at_last_entry(synthetic(seed=1, vol=0.02))
+    bot = make_bot(tmp_path, {"BTC/EUR": btc})
+    bot.limit_mode = True
+    bot.broker.fee_maker = 0.0008
+    bot.step()
+    order = bot.broker.state.pending["BTC/EUR"]           # ordre posé, pas encore exécuté
+    assert not bot.broker.position("BTC/EUR")
+    bot.ex.prices["BTC/EUR"] = order["limit"] * 1.01        # le prix remonte : l'ordre attend
+    bot.notify.inbox = ["/status"]; bot.step()
+    assert not bot.broker.position("BTC/EUR")
+    assert "ordre limite d'achat en attente" in bot.notify.sent[-1]
+    bot.ex.prices["BTC/EUR"] = order["limit"] * 0.999       # le prix revient sous la limite
+    bot.step()
+    pos = bot.broker.position("BTC/EUR")
+    assert pos and pos.entry_price == pytest.approx(order["limit"]) and not bot.broker.state.pending
+    # ordre jamais touché → annulé après expiration
+    bot2 = make_bot(tmp_path / "b2", {"BTC/EUR": btc}); bot2.limit_mode = True
+    bot2.step()
+    bot2.ex.prices["BTC/EUR"] = bot2.broker.state.pending["BTC/EUR"]["limit"] * 1.05
+    bot2.ex.now += 3 * 4 * 3600_000
+    bot2.process_pending(bot2.ex.prices)
+    assert not bot2.broker.state.pending and not bot2.broker.position("BTC/EUR")
